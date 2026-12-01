@@ -20,7 +20,8 @@ public struct LinkHealthConfig: Sendable {
     public var failuresToLeaveUp = 2
     /// Consecutive successful probes before a non-up link becomes `up`.
     public var successesToBecomeUp = 3
-    /// Consecutive failed relay connects (see `recordConnect`) before an `up` link is marked down.
+    /// Distinct destinations whose relay connects failed, with no success in between (see
+    /// `recordConnect`), before an `up` link is marked down.
     public var connectFailuresToDown = 3
     /// Weight of a new RTT sample in the EWMA.
     public var rttAlpha = 0.25
@@ -35,7 +36,10 @@ public struct LinkHealth: Sendable {
     public private(set) var rtt: Double?
     public private(set) var consecutiveSuccesses = 0
     public private(set) var consecutiveFailures = 0
-    public private(set) var consecutiveConnectFailures = 0
+    /// Destinations whose connects failed since the last successful connect.
+    private var failedDestinations: Set<IPv4> = []
+    /// Number of distinct destinations that failed since the last successful connect.
+    public var consecutiveConnectFailures: Int { failedDestinations.count }
 
     public init(config: LinkHealthConfig = LinkHealthConfig()) {
         self.config = config
@@ -59,7 +63,7 @@ public struct LinkHealth: Sendable {
             rtt = rtt.map { $0 + config.rttAlpha * (sample - $0) } ?? sample
             if state == .unknown || (state != .up && consecutiveSuccesses >= config.successesToBecomeUp) {
                 state = .up
-                consecutiveConnectFailures = 0
+                failedDestinations.removeAll()
             }
         case .captive, .failure:
             consecutiveFailures += 1
@@ -73,19 +77,20 @@ public struct LinkHealth: Sendable {
     }
 
     /// Feeds the outcome of a relay connection attempt on this link.
-    /// Repeated failures while the probe still says `up` mark the link down early (the probe then
-    /// needs `successesToBecomeUp` successes to bring it back).
+    /// Failures to several distinct destinations while the probe still says `up` mark the link down
+    /// early (the probe then needs `successesToBecomeUp` successes to bring it back). Repeated
+    /// failures to one destination count once: a single dead host says nothing about the link.
     @discardableResult
-    public mutating func recordConnect(success: Bool) -> LinkState? {
+    public mutating func recordConnect(success: Bool, destination: IPv4) -> LinkState? {
         if success {
-            consecutiveConnectFailures = 0
+            failedDestinations.removeAll()
             return nil
         }
-        consecutiveConnectFailures += 1
-        if state == .up && consecutiveConnectFailures >= config.connectFailuresToDown {
+        failedDestinations.insert(destination)
+        if state == .up && failedDestinations.count >= config.connectFailuresToDown {
             state = .down
             consecutiveSuccesses = 0
-            consecutiveConnectFailures = 0
+            failedDestinations.removeAll()
             return .down
         }
         return nil

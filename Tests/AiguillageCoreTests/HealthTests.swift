@@ -68,18 +68,33 @@ import Testing
     }
 
     @Test func connectFailuresMarkDown() {
+        let (a, b, c) = (IPv4(1, 1, 1, 1), IPv4(2, 2, 2, 2), IPv4(3, 3, 3, 3))
         var h = LinkHealth()
         h.record(.success(rtt: 0.05))
-        #expect(h.recordConnect(success: false) == nil)
-        #expect(h.recordConnect(success: false) == nil)
-        #expect(h.recordConnect(success: true) == nil) // resets the streak
-        h.recordConnect(success: false)
-        h.recordConnect(success: false)
-        #expect(h.recordConnect(success: false) == .down)
+        #expect(h.recordConnect(success: false, destination: a) == nil)
+        #expect(h.recordConnect(success: false, destination: b) == nil)
+        #expect(h.recordConnect(success: true, destination: c) == nil) // resets the streak
+        h.recordConnect(success: false, destination: a)
+        h.recordConnect(success: false, destination: b)
+        #expect(h.recordConnect(success: false, destination: c) == .down)
         // Probes must then bring it back with three successes.
         h.record(.success(rtt: 0.05))
         h.record(.success(rtt: 0.05))
         #expect(h.record(.success(rtt: 0.05)) == .up)
+    }
+
+    @Test func oneDeadDestinationDoesNotMarkDown() {
+        let dead = IPv4(203, 0, 113, 7)
+        var h = LinkHealth()
+        h.record(.success(rtt: 0.05))
+        for _ in 0..<20 {
+            #expect(h.recordConnect(success: false, destination: dead) == nil)
+        }
+        #expect(h.isUp)
+        #expect(h.consecutiveConnectFailures == 1)
+        // Two dead hosts are still not enough; a third distinct one is.
+        #expect(h.recordConnect(success: false, destination: IPv4(203, 0, 113, 8)) == nil)
+        #expect(h.recordConnect(success: false, destination: IPv4(203, 0, 113, 9)) == .down)
     }
 }
 

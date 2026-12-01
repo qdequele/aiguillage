@@ -179,7 +179,9 @@ final class TCPRelay {
             if let error {
                 if self.attempts[i] != nil {
                     Log.debug("tcp \(self.key): \(link.name) failed: \(error)")
-                    self.attemptFailed(i)
+                    // A refusal is an answer from the far end: the link carried it.
+                    let refused = (error as? SocketError)?.errnoValue == ECONNREFUSED
+                    self.attemptFailed(i, linkFault: !refused)
                 }
             } else {
                 self.won(i)
@@ -189,13 +191,14 @@ final class TCPRelay {
         attempts[i] = (conn, monotonicNow())
     }
 
-    private func attemptFailed(_ i: Int) {
+    /// `linkFault`: whether the failure may be the link's doing (false when the destination refused).
+    private func attemptFailed(_ i: Int, linkFault: Bool = true) {
         guard let a = attempts.removeValue(forKey: i) else {
             if attempts.isEmpty && started.count >= candidates.count && winnerConn == nil { close(reset: true) }
             return
         }
         a.conn.close()
-        engine.links.recordConnect(on: candidates[i].name, success: false)
+        if linkFault { recordConnect(i, success: false) }
         if winnerConn != nil || closed { return }
         if i + 1 < candidates.count && !started.contains(i + 1) {
             startAttempt(i + 1)
@@ -205,18 +208,23 @@ final class TCPRelay {
         }
     }
 
+    private func recordConnect(_ i: Int, success: Bool) {
+        let link = candidates[i]
+        engine.links.recordConnect(on: link.name, success: success, destination: target(on: link) ?? key.dstIP)
+    }
+
     private func won(_ i: Int) {
         guard winnerConn == nil, !closed, let a = attempts.removeValue(forKey: i) else { return }
         let link = candidates[i]
         winnerConn = a.conn
         winnerLink = link
         link.activeTCP += 1
-        engine.links.recordConnect(on: link.name, success: true)
+        recordConnect(i, success: true)
         // Cancel the losers. A loser that had been trying for a while counts as a failure.
         for (j, other) in attempts {
             other.conn.close()
             if monotonicNow() - other.startedAt >= Prober.timeout {
-                engine.links.recordConnect(on: candidates[j].name, success: false)
+                recordConnect(j, success: false)
             }
         }
         attempts.removeAll()

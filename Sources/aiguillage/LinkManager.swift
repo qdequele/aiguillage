@@ -44,7 +44,8 @@ final class LinkManager {
     private(set) var primary: Link?
     private(set) var secondary: Link?
 
-    /// Called when a link stops being usable (left `up`, disappeared, or changed network).
+    /// Called when a link's flows must move: it disappeared, changed network, or left `up` while
+    /// another link is up.
     var onLinkLost: ((String) -> Void)?
     /// Called after every discovery pass with the current links' info (for scoped-route syncing).
     var onLinksUpdated: (([LinkInfo]) -> Void)?
@@ -161,10 +162,10 @@ final class LinkManager {
     }
 
     /// Feeds a relay connect outcome into the link's health.
-    func recordConnect(on name: String, success: Bool) {
+    func recordConnect(on name: String, success: Bool, destination: IPv4) {
         guard let link = link(named: name) else { return }
         let old = link.state
-        if let new = link.health.recordConnect(success: success) {
+        if let new = link.health.recordConnect(success: success, destination: destination) {
             transitioned(link, from: old, to: new, reason: "repeated connect failures")
         }
     }
@@ -172,8 +173,13 @@ final class LinkManager {
     private func transitioned(_ link: Link, from old: LinkState, to new: LinkState, reason: String) {
         Log.info("link \(link.name) (\(link.role.rawValue)): \(old.rawValue) -> \(new.rawValue)" +
                  (new == .up ? " rtt \(formatRTT(link.health.rtt))" : " (\(reason))"))
-        if old == .up && new != .up {
+        guard old == .up && new != .up else { return }
+        // Moving flows off this link only helps when another link can take them. With nowhere to
+        // go, a reset would just cut connections that may well still be working.
+        if links.contains(where: { $0 !== link && $0.isUp }) {
             onLinkLost?(link.name)
+        } else {
+            Log.info("link \(link.name): no other link is up, keeping its connections")
         }
     }
 
