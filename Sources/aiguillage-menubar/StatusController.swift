@@ -126,6 +126,14 @@ final class StatusController: NSObject, NSMenuDelegate {
                 item.isEnabled = false
                 menu.addItem(item)
             }
+            for idle in s.idleLinks ?? [] {
+                let attr = NSMutableAttributedString(attributedString: dot(.secondaryLabelColor))
+                attr.append(NSAttributedString(string: "\(idle.displayName) — \(StatusSnapshot.IdleLink.hint)"))
+                let item = NSMenuItem()
+                item.attributedTitle = attr
+                item.isEnabled = false
+                menu.addItem(item)
+            }
 
             menu.addItem(.separator())
 

@@ -101,6 +101,16 @@ final class ScopedRouteManager {
         for (name, gw) in installed { removeLocked(name: name, gateways: gw) }
     }
 
+    /// Removes and reinstalls one link's routes. Used when the link cannot reach its own router
+    /// any more although the interface is still up.
+    func reinstall(name: String) {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let gw = installed[name] else { return }
+        removeLocked(name: name, gateways: gw)
+        installLocked(name: name, gateways: gw)
+    }
+
     /// Best-effort deletion of the scoped routes for the currently discovered links, used at
     /// startup (before reinstalling) and by `aiguillage restore`. It cannot clean routes whose
     /// gateway has since changed; those leftovers are harmless.

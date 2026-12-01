@@ -66,18 +66,60 @@ final class Prober {
             startHTTP(c.ip)
             return
         }
-        guard let resolver = link.resolvers.first else {
-            finish(.failure, "no resolver")
+        // A phone's USB link only advertises an IPv6 resolver, and IPv4 DNS does not get through
+        // it: the link then has no usable resolver of its own ("fallback"). Its health must not
+        // depend on DNS, so use an address we already know for the probe host.
+        let withoutLinkDNS: (String) -> Void = { why in
+            self.knownAddress { ip in
+                guard let ip else { finish(.failure, why); return }
+                startHTTP(ip)
+            }
+        }
+        guard let resolver = link.resolvers.first, link.resolverSource != "fallback" else {
+            withoutLinkDNS("no resolver")
             return
         }
         let q = DNS.buildQuery(id: UInt16.random(in: 1...UInt16.max), name: Prober.host, type: DNSType.a)
-        dnsQuery(q, server: resolver, ifIndex: ifIndex, timeout: max(0.1, deadline - monotonicNow()),
+        // Leave time for the HTTP part if the resolver stays silent.
+        dnsQuery(q, server: resolver, ifIndex: ifIndex, timeout: max(0.1, min(0.6, deadline - monotonicNow())),
                  queue: queue) { response in
             guard let response, let ip = DNS.aRecords(in: response).first else {
-                finish(.failure, "dns via \(resolver) failed")
+                withoutLinkDNS("dns via \(resolver) failed")
                 return
             }
+            self.lastGoodAddress = ip
             startHTTP(ip)
+        }
+    }
+
+    /// An address of the probe host learnt on any link, or from the system resolver.
+    private var lastGoodAddress: IPv4?
+    private var systemLookupRunning = false
+
+    /// Calls back on `queue` with a known address of the probe host. The first call may start a
+    /// system lookup and answer nil; later calls get its result.
+    private func knownAddress(_ completion: @escaping (IPv4?) -> Void) {
+        if let ip = lastGoodAddress { completion(ip); return }
+        completion(nil)
+        guard !systemLookupRunning else { return }
+        systemLookupRunning = true
+        DispatchQueue.global().async {
+            var hints = addrinfo()
+            hints.ai_family = AF_INET
+            hints.ai_socktype = SOCK_STREAM
+            var res: UnsafeMutablePointer<addrinfo>?
+            var found: IPv4?
+            if getaddrinfo(Prober.host, nil, &hints, &res) == 0, let res {
+                var host = [CChar](repeating: 0, count: Int(NI_MAXHOST))
+                if getnameinfo(res.pointee.ai_addr, res.pointee.ai_addrlen, &host, socklen_t(host.count), nil, 0, NI_NUMERICHOST) == 0 {
+                    found = IPv4(String(cString: host))
+                }
+                freeaddrinfo(res)
+            }
+            self.queue.async {
+                self.systemLookupRunning = false
+                if let found { self.lastGoodAddress = found }
+            }
         }
     }
 

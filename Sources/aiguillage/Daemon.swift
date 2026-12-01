@@ -186,6 +186,8 @@ final class Engine {
         return StatusSnapshot(
             pid: getpid(), utun: utun.name, mode: mode.rawValue, dnsMode: dnsMode.rawValue,
             uptimeSeconds: Int(now - startedAt), links: linkStatus,
+            idleLinks: LinkDiscovery.idlePhones(excluding: linkStatus.map(\.name))
+                .map { .init(name: $0.name, displayName: $0.displayName) },
             tcpFlows: tcp.activeRelays.count, udpFlows: udp.flows.count,
             natEntries: withNat { $0.count }, dnsQueries: dns.queriesTotal,
             learnedRuleAddresses: router.learnedCount,
@@ -260,6 +262,13 @@ final class Daemon {
     private func start() throws {
         Log.verbose = options.verbose
         let (ruleSet, files) = try loadRules(cli: options.cliRules, noDefaults: options.noDefaultRules)
+        // launchd starts daemons with 256 descriptors; every relayed connection holds two.
+        var lim = rlimit()
+        if getrlimit(RLIMIT_NOFILE, &lim) == 0, lim.rlim_cur < 8192 {
+            let was = lim.rlim_cur
+            lim.rlim_cur = min(8192, lim.rlim_max)
+            if setrlimit(RLIMIT_NOFILE, &lim) == 0 { Log.info("descriptor limit raised from \(was) to \(lim.rlim_cur)") }
+        }
         Log.info("aiguillage starting: mode \(options.mode.rawValue), dns-mode \(effectiveDNSMode.rawValue)\(dnsModeAuto ? " (auto)" : "")")
         if dnsModeAuto && effectiveDNSMode == .none {
             Log.info("dns: Tailscale present — leaving system DNS alone (native resolution). Per-domain rules are inactive; force with --dns-mode networksetup.")
@@ -304,6 +313,7 @@ final class Daemon {
             }
             // Keep the per-link scoped egress routes in sync as links appear/disappear/change router.
             links.onLinksUpdated = { [weak self] infos in self?.scopedRoutes.reconcile(infos) }
+            links.repairRoutes = { [weak self] name in self?.scopedRoutes.reinstall(name: name) }
             links.start()
             engine.udp.start()
         }

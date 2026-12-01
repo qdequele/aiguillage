@@ -53,6 +53,17 @@ enum LinkDiscovery {
         return links
     }
 
+    /// Phones that are plugged in (their tethering interface exists) but are not among `links`:
+    /// Personal Hotspot is off, so the interface has no address and no router.
+    static func idlePhones(excluding links: [String]) -> [(name: String, displayName: String)] {
+        hardwareInfo()
+            .filter { bsd, hw in
+                (hw.name.contains("iPhone") || hw.name.contains("iPad")) && !links.contains(bsd) && if_nametoindex(bsd) != 0
+            }
+            .map { (name: $0.key, displayName: $0.value.name) }
+            .sorted { $0.name < $1.name }
+    }
+
     /// The link's own resolvers: SCDynamicStore state first, then the DHCP option via ipconfig,
     /// then public fallbacks. Our own 198.18.0.0/15 addresses are always filtered out (in
     /// networksetup mode the service DNS points at 198.18.0.2).

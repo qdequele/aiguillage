@@ -10,6 +10,13 @@ enum Log {
         return f
     }()
 
+    /// The current time as the log prints it.
+    static func clock() -> String {
+        lock.lock()
+        defer { lock.unlock() }
+        return formatter.string(from: Date())
+    }
+
     static func info(_ message: @autoclosure () -> String) { emit("", message()) }
     static func warn(_ message: @autoclosure () -> String) { emit("WARN ", message()) }
     static func error(_ message: @autoclosure () -> String) { emit("ERROR ", message()) }

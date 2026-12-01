@@ -15,6 +15,8 @@ final class Link {
     var bytesDown: UInt64 = 0
     var activeTCP = 0
     var activeUDP = 0
+    /// Last few failed connects ("when what"), logged when the link goes down.
+    var recentConnectErrors: [String] = []
     /// Bumped when this object is retired, so its probe loop stops.
     var retired = false
 
@@ -49,6 +51,8 @@ final class LinkManager {
     var onLinkLost: ((String) -> Void)?
     /// Called after every discovery pass with the current links' info (for scoped-route syncing).
     var onLinksUpdated: (([LinkInfo]) -> Void)?
+    /// Reinstalls the scoped routes of one link (called off the engine queue).
+    var repairRoutes: ((String) -> Void)?
 
     init(queue: DispatchQueue, registry: InterfaceRegistry, primary: String?, secondary: String?) {
         self.queue = queue
@@ -127,6 +131,7 @@ final class LinkManager {
             Log.warn("\(info.name): if_nametoindex is 0; link unusable until the interface appears")
         }
         scheduleProbe(link, after: 0)
+        noteRouterResolution(link)
         return link
     }
 
@@ -159,27 +164,110 @@ final class LinkManager {
         if let new = link.health.record(result) {
             transitioned(link, from: old, to: new, reason: detail)
         }
+        if case .success = result {} else { repairIfRouterLost(link) }
+    }
+
+    /// When the next repair check may run for each link, and the current wait between two
+    /// (engine queue only). The wait doubles while repairs do not bring the link back.
+    private var nextRepairCheck: [String: Date] = [:]
+    private var repairWait: [String: Double] = [:]
+    /// Links whose router has been seen resolved to a hardware address. A phone's USB link never
+    /// resolves its router that way and works regardless, so it must never be "repaired".
+    private var routerSeenResolved: Set<String> = []
+
+    private static func routerResolved(_ router: String) -> Bool {
+        let arp = (try? run("/usr/sbin/arp", ["-n", router], allowFailure: true)) ?? ""
+        return arp.contains(" at ") && !arp.contains("incomplete")
+    }
+
+    /// Notes, a few seconds after a link appears, whether its router resolves like an Ethernet one.
+    private func noteRouterResolution(_ link: Link) {
+        let (name, router) = (link.name, link.info.router.description)
+        DispatchQueue.global().asyncAfter(deadline: .now() + 3) { [weak self] in
+            let resolved = LinkManager.routerResolved(router)
+            self?.queue.async {
+                guard let self, !link.retired else { return }
+                if resolved { self.routerSeenResolved.insert(name) } else { self.routerSeenResolved.remove(name) }
+            }
+        }
+    }
+
+    /// A change in the Mac's network interfaces (a dock or a phone plugged in or out) makes the
+    /// kernel drop the link's neighbour entries. Our scoped routes then keep pointing at the old
+    /// router entry: nothing bound to the link can open a connection and the router is not
+    /// resolved again until those routes are reinstalled. Detect that state and reinstall them.
+    private func repairIfRouterLost(_ link: Link) {
+        guard link.ifIndex != 0, routerSeenResolved.contains(link.name), let repair = repairRoutes else { return }
+        let now = Date()
+        if let next = nextRepairCheck[link.name], now < next { return }
+        let wait = repairWait[link.name] ?? 2
+        nextRepairCheck[link.name] = now.addingTimeInterval(wait)
+        let (name, router) = (link.name, link.info.router.description)
+        DispatchQueue.global().async { [weak self] in
+            guard !LinkManager.routerResolved(router) else { return }
+            Log.info("link \(name): router \(router) is no longer resolved, reinstalling routes")
+            repair(name)
+            self?.queue.async { self?.repairWait[name] = min(wait * 2, 60) }
+        }
     }
 
     /// Feeds a relay connect outcome into the link's health.
-    func recordConnect(on name: String, success: Bool, destination: IPv4) {
+    func recordConnect(on name: String, success: Bool, destination: IPv4, detail: String? = nil) {
         guard let link = link(named: name) else { return }
+        if !success, let detail {
+            link.recentConnectErrors.append(detail)
+            if link.recentConnectErrors.count > 6 { link.recentConnectErrors.removeFirst() }
+        }
         let old = link.state
         if let new = link.health.recordConnect(success: success, destination: destination) {
             transitioned(link, from: old, to: new, reason: "repeated connect failures")
         }
+        // "Network is unreachable" on a link that has a router is the signature of the lost entry.
+        if !success, detail?.contains("errno 51") == true { repairIfRouterLost(link) }
     }
 
     private func transitioned(_ link: Link, from old: LinkState, to new: LinkState, reason: String) {
         Log.info("link \(link.name) (\(link.role.rawValue)): \(old.rawValue) -> \(new.rawValue)" +
                  (new == .up ? " rtt \(formatRTT(link.health.rtt))" : " (\(reason))"))
+        if new == .up { repairWait[link.name] = nil; nextRepairCheck[link.name] = nil }
         guard old == .up && new != .up else { return }
+        logDiagnostics(link)
         // Moving flows off this link only helps when another link can take them. With nowhere to
         // go, a reset would just cut connections that may well still be working.
         if links.contains(where: { $0 !== link && $0.isUp }) {
             onLinkLost?(link.name)
         } else {
             Log.info("link \(link.name): no other link is up, keeping its connections")
+        }
+    }
+
+    /// Evidence for a link that just left `up`: the failures that led there, how many descriptors
+    /// this process holds, and what the kernel says about the route and the router right now.
+    private func logDiagnostics(_ link: Link) {
+        for e in link.recentConnectErrors { Log.info("diag \(link.name): connect failed: \(e)") }
+        link.recentConnectErrors.removeAll()
+        var lim = rlimit()
+        getrlimit(RLIMIT_NOFILE, &lim)
+        let open = (try? FileManager.default.contentsOfDirectory(atPath: "/dev/fd").count) ?? -1
+        Log.info("diag \(link.name): \(open) descriptors open (limit \(lim.rlim_cur))")
+        let (name, router) = (link.name, link.info.router.description)
+        DispatchQueue.global().async {
+            // Whole IPv4 table first: it shows whether the link's own subnet route is still there.
+            let table = (try? run("/usr/sbin/netstat", ["-rn", "-f", "inet"], allowFailure: true)) ?? "?"
+            for line in table.split(separator: "\n") where line.contains(name) || line.hasPrefix("default") {
+                Log.info("diag \(name): table: \(line.split(separator: " ").joined(separator: " "))")
+            }
+            let addr = (try? run("/sbin/ifconfig", [name], allowFailure: true)) ?? "?"
+            for line in addr.split(separator: "\n") where line.contains("inet ") || line.contains("status") {
+                Log.info("diag \(name): ifconfig: \(line.trimmingCharacters(in: .whitespaces))")
+            }
+            let route = (try? run("/sbin/route", ["-n", "get", "-ifscope", name, "1.1.1.1"], allowFailure: true)) ?? "?"
+            let arp = (try? run("/usr/sbin/arp", ["-n", router], allowFailure: true)) ?? "?"
+            let ping = (try? run("/sbin/ping", ["-c", "2", "-t", "2", "-b", name, router], allowFailure: true)) ?? "?"
+            let flat = { (s: String) in s.split(separator: "\n").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }.joined(separator: "; ") }
+            Log.info("diag \(name): route: \(flat(route))")
+            Log.info("diag \(name): arp: \(flat(arp))")
+            Log.info("diag \(name): ping router: \(flat(ping).suffix(160))")
         }
     }
 

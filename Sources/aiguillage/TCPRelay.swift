@@ -181,7 +181,7 @@ final class TCPRelay {
                     Log.debug("tcp \(self.key): \(link.name) failed: \(error)")
                     // A refusal is an answer from the far end: the link carried it.
                     let refused = (error as? SocketError)?.errnoValue == ECONNREFUSED
-                    self.attemptFailed(i, linkFault: !refused)
+                    self.attemptFailed(i, linkFault: !refused, detail: "\(error)")
                 }
             } else {
                 self.won(i)
@@ -192,13 +192,13 @@ final class TCPRelay {
     }
 
     /// `linkFault`: whether the failure may be the link's doing (false when the destination refused).
-    private func attemptFailed(_ i: Int, linkFault: Bool = true) {
+    private func attemptFailed(_ i: Int, linkFault: Bool = true, detail: String = "gave up waiting") {
         guard let a = attempts.removeValue(forKey: i) else {
             if attempts.isEmpty && started.count >= candidates.count && winnerConn == nil { close(reset: true) }
             return
         }
         a.conn.close()
-        if linkFault { recordConnect(i, success: false) }
+        if linkFault { recordConnect(i, success: false, detail: detail) }
         if winnerConn != nil || closed { return }
         if i + 1 < candidates.count && !started.contains(i + 1) {
             startAttempt(i + 1)
@@ -208,9 +208,11 @@ final class TCPRelay {
         }
     }
 
-    private func recordConnect(_ i: Int, success: Bool) {
+    private func recordConnect(_ i: Int, success: Bool, detail: String = "lost the race after a long wait") {
         let link = candidates[i]
-        engine.links.recordConnect(on: link.name, success: success, destination: target(on: link) ?? key.dstIP)
+        let ip = target(on: link) ?? key.dstIP
+        engine.links.recordConnect(on: link.name, success: success, destination: ip,
+                                   detail: success ? nil : "\(Log.clock()) \(ip):\(targetPort) \(detail)")
     }
 
     private func won(_ i: Int) {

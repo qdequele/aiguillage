@@ -35,6 +35,19 @@ public struct StatusSnapshot: Codable, Sendable {
         }
     }
 
+    /// A phone that is plugged in but shares no connection, so it cannot be a link.
+    public struct IdleLink: Codable, Sendable {
+        public var name: String
+        public var displayName: String
+
+        public init(name: String, displayName: String) {
+            self.name = name
+            self.displayName = displayName
+        }
+
+        public static let hint = "plugged in, but not giving the Mac a connection"
+    }
+
     public struct RuleStatus: Codable, Sendable {
         public var pattern: String
         public var policy: String
@@ -74,6 +87,8 @@ public struct StatusSnapshot: Codable, Sendable {
     public var dnsMode: String
     public var uptimeSeconds: Int
     public var links: [LinkStatus]
+    /// Optional so a snapshot from an older daemon still decodes.
+    public var idleLinks: [IdleLink]?
     public var tcpFlows: Int
     public var udpFlows: Int
     public var natEntries: Int
@@ -84,7 +99,7 @@ public struct StatusSnapshot: Codable, Sendable {
     public var flows: [FlowStatus]
 
     public init(pid: Int32, utun: String, mode: String, dnsMode: String, uptimeSeconds: Int,
-                links: [LinkStatus], tcpFlows: Int, udpFlows: Int, natEntries: Int, dnsQueries: Int,
+                links: [LinkStatus], idleLinks: [IdleLink]? = nil, tcpFlows: Int, udpFlows: Int, natEntries: Int, dnsQueries: Int,
                 learnedRuleAddresses: Int, rules: [RuleStatus], flows: [FlowStatus]) {
         self.pid = pid
         self.utun = utun
@@ -92,6 +107,7 @@ public struct StatusSnapshot: Codable, Sendable {
         self.dnsMode = dnsMode
         self.uptimeSeconds = uptimeSeconds
         self.links = links
+        self.idleLinks = idleLinks
         self.tcpFlows = tcpFlows
         self.udpFlows = udpFlows
         self.natEntries = natEntries

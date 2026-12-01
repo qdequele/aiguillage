@@ -11,6 +11,9 @@ func runDoctor() -> Int32 {
     let (primary, secondary) = LinkManager.assignRoles(found, primary: nil, secondary: nil)
     print("\nlinks:")
     if found.isEmpty { print("  none (no physical interface with an IPv4 address and a router)") }
+    for idle in LinkDiscovery.idlePhones(excluding: found.map(\.name)) {
+        print("  \(idle.name) (\(idle.displayName)) idle: \(StatusSnapshot.IdleLink.hint)")
+    }
     let queue = DispatchQueue(label: "doctor")
     let prober = Prober(queue: queue)
     for link in found {
