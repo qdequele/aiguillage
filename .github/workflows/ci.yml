@@ -1,0 +1,40 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+# A newer push to the same branch or pull request makes the older run pointless.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    # This name is the status check that the "require CI on main" ruleset waits for:
+    # renaming it means updating the ruleset too.
+    name: Build and test
+    runs-on: macos-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0 # make-dmg.sh reads the version from `git describe --tags`
+
+      - name: Toolchain
+        run: swift --version
+
+      - name: Build
+        run: swift build -c release
+
+      - name: Test
+        run: swift test
+
+      # Packaging is part of what a release needs to keep working: the universal build, the
+      # icon, the signature and its verification, and the disk image.
+      - name: Build the DMG
+        run: bash scripts/make-dmg.sh
