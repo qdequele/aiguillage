@@ -61,6 +61,24 @@ public func matchAllResolversByPriority(_ resolvers: [ScutilResolver]) -> [Scuti
         .map(\.element)
 }
 
+/// Service names from `networksetup -listallnetworkservices`. The output opens with a note about
+/// the asterisk that marks a disabled service; the asterisk is not part of the name.
+public func parseNetworkServiceList(_ text: String) -> [String] {
+    text.split(separator: "\n")
+        .filter { !$0.contains("(*)") }
+        .map { ($0.hasPrefix("*") ? $0.dropFirst() : $0).trimmingCharacters(in: " \t\r") }
+        .filter { !$0.isEmpty }
+}
+
+/// Server addresses from `networksetup -getdnsservers <service>`: one per line. When there are
+/// none the tool prints a sentence instead ("There aren't any DNS Servers set on Wi-Fi.", or an
+/// error for an unknown service); an address never contains a space, a sentence always does.
+public func parseDNSServerList(_ text: String) -> [String] {
+    text.split(separator: "\n")
+        .map { $0.trimmingCharacters(in: " \t\r") }
+        .filter { !$0.isEmpty && !$0.contains(" ") }
+}
+
 public struct RouteEntry: Equatable, Sendable {
     public var destination: String
     public var gateway: String

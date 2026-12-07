@@ -79,9 +79,13 @@ func runDoctor() -> Int32 {
         }
     } else {
         print("  not running")
-    }
-    if FileManager.default.fileExists(atPath: SystemDNS.stateFile) {
-        print("  WARNING: \(SystemDNS.stateFile) exists: DNS was changed by --dns-mode networksetup; run `sudo aiguillage restore` if the daemon is not running")
+        // Nothing answers on 198.18.0.2 now, so a service still set to it cannot resolve anything.
+        let stuck = NetworkSetupDNS.servicesPointingAtUs().map(\.service)
+        if !stuck.isEmpty {
+            print("  WARNING: the DNS of \(stuck.joined(separator: ", ")) still points at \(SystemDNS.serverAddress) and nothing is listening there: name resolution is broken. Run `sudo aiguillage restore` (or start the daemon).")
+        } else if NetworkSetupDNS.stateFileExists {
+            print("  WARNING: a saved DNS state exists (\(SystemDNS.stateFile)) from a run that did not stop cleanly; run `sudo aiguillage restore`")
+        }
     }
     return 0
 }

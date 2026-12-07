@@ -29,7 +29,7 @@ let package = Package(
         .executableTarget(
             name: "aiguillage-menubar",
             dependencies: ["AiguillageCore"],
-            linkerSettings: [.linkedFramework("AppKit")]
+            linkerSettings: [.linkedFramework("AppKit"), .linkedFramework("SystemConfiguration")]
         ),
         .testTarget(name: "AiguillageCoreTests", dependencies: ["AiguillageCore"], swiftSettings: testSettings),
     ],

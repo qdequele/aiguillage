@@ -276,8 +276,10 @@ final class Daemon {
         Log.info("rules (\(ruleSet.rules.count))\(files.isEmpty ? "" : " from defaults + \(files.joined(separator: ", "))"): " +
                  ruleSet.rules.map { "\($0.description) [\($0.source.rawValue)]" }.joined(separator: "; "))
 
-        // A previous run in networksetup mode may have crashed: undo it first.
-        if NetworkSetupDNS.restore() {
+        // A previous run in networksetup mode may have crashed, or the Mac lost power: undo it
+        // first. No other instance is running (checked in `run`), so any service still pointed at
+        // our resolver is a leftover, with or without a saved value.
+        if NetworkSetupDNS.restore(sweepLeftovers: true) {
             Log.warn("restored DNS settings left by a previous run")
         }
         let tunnels = Tunnels.report()

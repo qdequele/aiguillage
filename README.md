@@ -17,9 +17,18 @@ Three ways, from the simplest to the most low-level.
 Grab `Aiguillage.dmg` from the [Releases](https://github.com/qdequele/aiguillage/releases)
 (or build it: `bash scripts/make-dmg.sh` → `dist/Aiguillage.dmg`).
 
+Requires macOS 14 or later. The app is a universal build (Apple silicon and Intel); the Intel
+half is compiled but has not been run on an Intel Mac yet.
+
 1. Open the `.dmg`, drag **`Aiguillage.app`** into `Applications`.
-2. First launch: **right-click the app → Open** (the app is ad-hoc signed, not by Apple), then
-   "Open" in the dialog. Once only.
+2. First launch, once only. The app is ad-hoc signed, not by Apple, so macOS refuses to open it
+   until you allow it:
+   - **macOS 15 and later**: double-click the app and dismiss the warning, then open **System
+     Settings → Privacy & Security**, scroll down to the message saying Aiguillage was blocked,
+     click **Open Anyway** and confirm. (Right-click → Open no longer bypasses this.)
+   - **macOS 14**: right-click the app → **Open**, then "Open" in the dialog.
+
+   From a terminal, on any version: `xattr -dr com.apple.quarantine /Applications/Aiguillage.app`.
 3. The icon (a railway switch) appears in the menu bar. **Start the daemon…** asks for the admin
    password (network routing requires root).
 
@@ -124,8 +133,10 @@ The menu-bar app checks GitHub Releases for a newer version (quietly on launch, 
 vX.Y.Z…** item; **Check for Updates…** forces a check any time.
 
 Clicking **Update** downloads the release DMG, installs it over the running `Aiguillage.app`, strips
-the `com.apple.quarantine` xattr (so there's **no** Gatekeeper right-click→Open prompt on the new
-build), and relaunches. If the daemon is installed as a launchd service, its binary in
+the `com.apple.quarantine` xattr (so Gatekeeper does **not** block the new build the way it blocks a
+first install), and relaunches. The new version is copied next to the installed one and checked
+(complete bundle, valid signature) before anything is replaced; if a check fails, the version you
+have stays as it is. If the daemon is installed as a launchd service, its binary in
 `/usr/local/bin` is refreshed and kickstarted too — that step asks for your admin password once;
 a menu-bar-launched daemon just picks up the new binary the next time it starts.
 
@@ -237,8 +248,9 @@ Failover test (two links): plug in the iPhone over USB, then kill the Wi-Fi "wit
   services. 198.18.0.2 becomes a **primary** resolver that wins over Tailscale's "match-all"
   supplemental resolver — but that very fight is what breaks resolution when Tailscale is present,
   hence the `none` default in that case. The previous values are saved to
-  `/var/run/aiguillage-dns.json`, restored on stop (SIGINT/SIGTERM/SIGHUP), on the next start (any
-  leftover from a crash), and by `aiguillage restore`. This is the mode that lets per-domain rules
+  `/Library/Application Support/Aiguillage/dns-state.json` (a place that survives a reboot, because
+  the `networksetup` change does too), restored on stop (SIGINT/SIGTERM/SIGHUP), on the next start
+  (any leftover from a crash or a power loss), and by `aiguillage restore`. This is the mode that lets per-domain rules
   learn addresses.
 - **`dynamicstore`**: writes a session-keyed supplemental resolver (disappears on its own if the
   process dies). **Does not beat Tailscale** (the `order` comes from the service's position, not
@@ -250,7 +262,7 @@ Failover test (two links): plug in the iPhone over USB, then kill the Wi-Fi "wit
 
 ```sh
 swift build -c release
-swift test                                   # 64 tests (Swift Testing)
+swift test                                   # 67 tests (Swift Testing)
 
 # test IP_BOUND_IF + a raw connect WITHOUT routes (when `up` is NOT running):
 sudo .build/release/aiguillage bindtest en0 1.1.1.1 443
@@ -275,11 +287,18 @@ secondary), `--mode race|failover`, `--dns-mode auto|networksetup|dynamicstore|n
 
 ## Troubleshooting: DNS stuck
 
-- After a crash in `networksetup` mode:
+- After a crash or a power loss in `networksetup` mode, the Mac's DNS can still point at
+  198.18.0.2 with no daemon behind it, and nothing resolves. Any of these puts it back:
+  - menu bar: the icon turns red and the menu shows **Repair DNS…** (admin password);
+  - start the daemon again: it undoes what the previous run left before doing anything else;
+  - from a terminal:
 
-  ```sh
-  sudo .build/release/aiguillage restore
-  ```
+    ```sh
+    sudo aiguillage restore        # or sudo .build/release/aiguillage restore
+    ```
+
+  `restore` puts back the saved servers, and resets to DHCP any service still set to 198.18.0.2
+  for which nothing was saved. `aiguillage doctor` reports this state when the daemon is stopped.
 
   As a last resort, by hand: `networksetup -setdnsservers Wi-Fi Empty` (same for "iPhone USB"),
   then `sudo dscacheutil -flushcache; sudo killall -HUP mDNSResponder`.

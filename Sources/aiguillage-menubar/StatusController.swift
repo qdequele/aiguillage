@@ -8,6 +8,11 @@ final class StatusController: NSObject, NSMenuDelegate {
     private let menu = NSMenu()
     private var timer: Timer?
     private var latest: StatusSnapshot?
+    /// Consecutive polls that found the daemon stopped while the system DNS still points at it.
+    /// Two in a row, so the moment between the daemon setting the DNS and opening its socket at
+    /// startup is not reported as a fault.
+    private var dnsStuckPolls = 0
+    private var dnsStuck: Bool { latest == nil && dnsStuckPolls >= 2 }
 
     private let openInterval: TimeInterval = 2
     private let closedInterval: TimeInterval = 5
@@ -42,9 +47,11 @@ final class StatusController: NSObject, NSMenuDelegate {
     private func refresh() {
         DispatchQueue.global(qos: .utility).async { [weak self] in
             let snap = DaemonClient.fetchStatus()
+            let stuck = snap == nil && DaemonClient.systemDNSPointsAtDaemon()
             DispatchQueue.main.async {
                 guard let self else { return }
                 self.latest = snap
+                self.dnsStuckPolls = stuck ? self.dnsStuckPolls + 1 : 0
                 self.updateIcon(for: snap)
                 self.render(snap)
             }
@@ -56,7 +63,7 @@ final class StatusController: NSObject, NSMenuDelegate {
     private enum Overall { case stopped, healthy, degraded, down }
 
     private func overall(_ s: StatusSnapshot?) -> Overall {
-        guard let s else { return .stopped }
+        guard let s else { return dnsStuck ? .down : .stopped } // stopped with the DNS still on us: nothing resolves
         if s.links.isEmpty { return .down }
         let ups = s.links.filter { $0.state == "up" }.count
         if ups == s.links.count { return .healthy }
@@ -101,6 +108,17 @@ final class StatusController: NSObject, NSMenuDelegate {
         }
         header.isEnabled = false
         menu.addItem(header)
+
+        if dnsStuck {
+            // The daemon ended without putting the DNS back (power loss, kill -9). Say what is
+            // wrong in the user's terms and offer the one-click way out.
+            let warn = NSMenuItem(title: "⚠ The Mac's DNS still points at Aiguillage: nothing can load", action: nil, keyEquivalent: "")
+            warn.isEnabled = false
+            menu.addItem(warn)
+            let repair = NSMenuItem(title: "Repair DNS…", action: #selector(repairDNS), keyEquivalent: "")
+            repair.target = self
+            menu.addItem(repair)
+        }
 
         if let s {
             menu.addItem(.separator())
@@ -229,6 +247,18 @@ final class StatusController: NSObject, NSMenuDelegate {
             DispatchQueue.main.async {
                 if let error, error != "cancelled" {
                     self?.alert("Could not start", error)
+                }
+                self?.refresh()
+            }
+        }
+    }
+
+    @objc private func repairDNS() {
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let error = DaemonClient.repairDNSWithAdminPrompt()
+            DispatchQueue.main.async {
+                if let error, error != "cancelled" {
+                    self?.alert("Could not repair the DNS", error)
                 }
                 self?.refresh()
             }

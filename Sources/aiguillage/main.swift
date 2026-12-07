@@ -2,6 +2,11 @@ import AiguillageCore
 import Foundation
 
 setvbuf(stdout, nil, _IOLBF, 0)
+// A client that disconnects before reading its reply (the menu-bar app quitting mid-poll, a
+// Ctrl-C'd `aiguillage status`) must not kill the daemon: an unhandled SIGPIPE would end it with
+// no teardown, leaving the system DNS pointed at a resolver that no longer exists. With the signal
+// ignored the write just fails with EPIPE, which every write loop here already handles.
+signal(SIGPIPE, SIG_IGN)
 
 let usage = """
 usage:
@@ -11,7 +16,7 @@ usage:
                 --dns-mode defaults to auto: none when Tailscale is running (native DNS), else networksetup
   aiguillage status [--json]
   aiguillage doctor
-  aiguillage restore                                      (root) undo networksetup DNS changes
+  aiguillage restore                                      (root) undo DNS changes left by a run that did not stop cleanly
 
 rules: PATTERN is example.com, *.example.com, 192.0.2.0/24 or 192.0.2.7;
        POLICY is best (healthiest link now, recommended), cellular (force secondary),
@@ -80,10 +85,13 @@ case "restore":
         FileHandle.standardError.write("aiguillage: the daemon is running; stop it (Ctrl-C) and it restores DNS itself\n".data(using: .utf8)!)
         exit(1)
     }
-    let restoredDNS = NetworkSetupDNS.restore()
+    // Saved values first, then any service still pointed at 198.18.0.2 with nothing saved for it
+    // (the state file did not survive, or was written by a version that kept it in /var/run).
+    let restoredDNS = NetworkSetupDNS.restore(sweepLeftovers: true)
+    if restoredDNS { SystemDNS.flushCache() }
     // Also clear any scoped egress routes left by a crashed `up` (best-effort, for present links).
     ScopedRouteManager.deleteForDiscoveredLinks()
-    if !restoredDNS { print("no saved DNS state to restore (\(SystemDNS.stateFile) absent); cleared any leftover scoped routes") }
+    if !restoredDNS { print("DNS was not changed: no saved state and no network service pointed at \(SystemDNS.serverAddress); cleared any leftover scoped routes") }
     exit(0)
 case "help", "--help", "-h":
     print(usage)
