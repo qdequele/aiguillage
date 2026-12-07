@@ -137,7 +137,13 @@ final class SystemDNS {
     let mode: DNSMode
     private var store: SCDynamicStore?
     private var key: String?
-    static let stateFile = "/var/run/aiguillage-dns.json"
+    /// The DNS servers each service had before we changed them. It must outlive a reboot: the
+    /// `networksetup` change is persistent, so after a power loss the Mac comes back with its DNS
+    /// still pointed at us and this file is the only record of what to put back.
+    static let stateFile = "/Library/Application Support/Aiguillage/dns-state.json"
+    /// Where releases up to v0.1.4 kept it. /var/run is emptied at boot; still read so a daemon
+    /// updated in place can undo what the old one saved there.
+    static let legacyStateFile = "/var/run/aiguillage-dns.json"
     static let serverAddress = TunnelAddresses.peer.description
     /// Our resolver's SearchOrder; Tailscale's match-all supplemental resolver uses ~102000,
     /// the regular per-service resolvers ~200000. Lower wins.
@@ -156,7 +162,7 @@ final class SystemDNS {
         case .networksetup:
             try NetworkSetupDNS.apply(interfaces: linkNames)
         }
-        flushCache()
+        SystemDNS.flushCache()
     }
 
     /// Adds services that appeared after startup (networksetup mode only).
@@ -182,7 +188,7 @@ final class SystemDNS {
         case .networksetup:
             NetworkSetupDNS.restore()
         }
-        flushCache()
+        SystemDNS.flushCache()
     }
 
     private func applyDynamicStore() throws {
@@ -205,7 +211,7 @@ final class SystemDNS {
         Log.info("dns: set \(key) = \(SystemDNS.serverAddress) (match-all supplemental, SearchOrder \(SystemDNS.searchOrder))")
     }
 
-    private func flushCache() {
+    static func flushCache() {
         _ = try? run("/usr/bin/dscacheutil", ["-flushcache"], allowFailure: true)
         _ = try? run("/usr/bin/killall", ["-HUP", "mDNSResponder"], allowFailure: true)
     }
@@ -276,21 +282,39 @@ final class SystemDNS {
 }
 
 /// `networksetup -setdnsservers` on the services of the active links, with the previous values
-/// saved in /var/run so they can be restored after a crash (`aiguillage restore`).
+/// saved on disk so they can be restored after a crash or a power loss (`aiguillage restore`).
 enum NetworkSetupDNS {
     static let tool = "/usr/sbin/networksetup"
 
     /// service name -> previous servers ([] means "Empty", i.e. DHCP-provided).
     static func loadState() -> [String: [String]] {
-        guard let data = FileManager.default.contents(atPath: SystemDNS.stateFile),
-              let dict = try? JSONDecoder().decode([String: [String]].self, from: data) else { return [:] }
-        return dict
+        var state: [String: [String]] = [:]
+        for path in [SystemDNS.legacyStateFile, SystemDNS.stateFile] {
+            guard let data = FileManager.default.contents(atPath: path),
+                  let dict = try? JSONDecoder().decode([String: [String]].self, from: data) else { continue }
+            state.merge(dict) { _, new in new }
+        }
+        return state
+    }
+
+    static var stateFileExists: Bool {
+        [SystemDNS.stateFile, SystemDNS.legacyStateFile].contains { FileManager.default.fileExists(atPath: $0) }
     }
 
     static func saveState(_ state: [String: [String]]) throws {
-        let data = try JSONEncoder().encode(state)
-        guard FileManager.default.createFile(atPath: SystemDNS.stateFile, contents: data) else {
-            throw UtunError("cannot write \(SystemDNS.stateFile)")
+        let dir = (SystemDNS.stateFile as NSString).deletingLastPathComponent
+        do {
+            try FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true,
+                                                    attributes: [.posixPermissions: 0o755])
+            try JSONEncoder().encode(state).write(to: URL(fileURLWithPath: SystemDNS.stateFile), options: .atomic)
+        } catch {
+            throw UtunError("cannot write \(SystemDNS.stateFile): \(error.localizedDescription)")
+        }
+    }
+
+    private static func removeState() {
+        for path in [SystemDNS.stateFile, SystemDNS.legacyStateFile] {
+            try? FileManager.default.removeItem(atPath: path)
         }
     }
 
@@ -312,8 +336,19 @@ enum NetworkSetupDNS {
 
     static func currentServers(_ service: String) -> [String] {
         guard let out = try? run(tool, ["-getdnsservers", service], allowFailure: true) else { return [] }
-        if out.contains("aren't any") { return [] }
-        return out.split(separator: "\n").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty && !$0.contains(" ") }
+        return parseDNSServerList(out)
+    }
+
+    /// Services whose DNS is set to our resolver, with the other servers configured next to it.
+    /// While the daemon runs these are the services it changed; when it does not, they are
+    /// leftovers of a run that never got to restore them. Works without root.
+    static func servicesPointingAtUs() -> [(service: String, others: [String])] {
+        guard let out = try? run(tool, ["-listallnetworkservices"], allowFailure: true) else { return [] }
+        return parseNetworkServiceList(out).compactMap { service in
+            let servers = currentServers(service)
+            guard servers.contains(SystemDNS.serverAddress) else { return nil }
+            return (service, servers.filter { $0 != SystemDNS.serverAddress })
+        }
     }
 
     static func apply(interfaces: [String]) throws {
@@ -333,23 +368,44 @@ enum NetworkSetupDNS {
         }
     }
 
-    /// Restores saved values and deletes the state file. Safe to call when there is nothing saved.
+    private static func set(_ service: String, to servers: [String]) -> Bool {
+        do {
+            try run(tool, ["-setdnsservers", service] + (servers.isEmpty ? ["Empty"] : servers))
+            Log.info("dns: restored \(service) to \(servers.isEmpty ? "DHCP (Empty)" : servers.joined(separator: " "))")
+            return true
+        } catch {
+            Log.error("dns: could not restore \(service): \(error)")
+            return false
+        }
+    }
+
+    /// Puts back the saved values and deletes the state file. Safe to call when there is nothing
+    /// saved. Returns true if there was anything to undo.
+    ///
+    /// `sweepLeftovers` also resets any service still pointed at our resolver without a saved
+    /// value. Only for when no daemon is serving that resolver (startup, `aiguillage restore`):
+    /// it is what repairs a Mac whose state file is gone, and it would be wrong while one runs.
     @discardableResult
-    static func restore() -> Bool {
+    static func restore(sweepLeftovers: Bool = false) -> Bool {
         let state = loadState()
-        guard !state.isEmpty || FileManager.default.fileExists(atPath: SystemDNS.stateFile) else { return false }
+        var undone = !state.isEmpty || stateFileExists
         var allOK = true
         for (service, previous) in state.sorted(by: { $0.key < $1.key }) {
-            let args = ["-setdnsservers", service] + (previous.isEmpty ? ["Empty"] : previous)
-            do {
-                try run(tool, args)
-                Log.info("dns: restored \(service) to \(previous.isEmpty ? "DHCP (Empty)" : previous.joined(separator: " "))")
-            } catch {
-                allOK = false
-                Log.error("dns: could not restore \(service): \(error)")
+            // Undo our own change only. A service that no longer points at us was changed since
+            // (by the user, or it was removed): putting an old value back would be a new mistake.
+            guard currentServers(service).contains(SystemDNS.serverAddress) else {
+                Log.info("dns: \(service) no longer points at \(SystemDNS.serverAddress), leaving it as it is")
+                continue
+            }
+            if !set(service, to: previous) { allOK = false }
+        }
+        if allOK { removeState() }
+        if sweepLeftovers {
+            for (service, others) in servicesPointingAtUs() {
+                Log.warn("dns: \(service) was still pointed at \(SystemDNS.serverAddress) with nothing saved for it")
+                if set(service, to: others) { undone = true }
             }
         }
-        if allOK { try? FileManager.default.removeItem(atPath: SystemDNS.stateFile) }
-        return true
+        return undone
     }
 }

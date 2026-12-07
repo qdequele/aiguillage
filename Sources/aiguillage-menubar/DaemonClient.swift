@@ -1,6 +1,7 @@
 import AiguillageCore
 import Darwin
 import Foundation
+import SystemConfiguration
 
 /// Talks to the root daemon over its unix socket (`/var/run/aiguillage.sock`, mode 0666), and
 /// starts it through a GUI admin prompt. All socket I/O is blocking and meant to run off the main
@@ -114,7 +115,40 @@ enum DaemonClient {
         // and the backgrounded daemon is reparented to launchd and survives. `nohup` is NOT used:
         // under `with administrator privileges` there is no controlling terminal, so nohup fails
         // with "can't detach from console: No such process" and the daemon never starts.
-        let shellCommand = "( \(argv) >> \(shellQuote(logPath)) 2>&1 </dev/null & )"
+        return runAsAdmin("( \(argv) >> \(shellQuote(logPath)) 2>&1 </dev/null & )")
+    }
+
+    // MARK: DNS left behind
+
+    /// True when a network service's DNS is set to the daemon's resolver (198.18.0.2). While the
+    /// daemon runs that is how it works; when it does not, it means a run ended without restoring
+    /// the DNS (power loss, kill -9) and nothing on this Mac can resolve a name. Reads the system
+    /// configuration store, no root and no subprocess, so it is cheap enough to poll.
+    static func systemDNSPointsAtDaemon() -> Bool {
+        guard let store = SCDynamicStoreCreate(nil, "aiguillage-menubar" as CFString, nil, nil),
+              let keys = SCDynamicStoreCopyKeyList(store, "Setup:/Network/Service/[^/]+/DNS" as CFString) as? [String] else {
+            return false
+        }
+        let ours = TunnelAddresses.peer.description
+        return keys.contains { key in
+            let dns = SCDynamicStoreCopyValue(store, key as CFString) as? [String: Any]
+            return (dns?["ServerAddresses"] as? [String])?.contains(ours) == true
+        }
+    }
+
+    /// Runs `aiguillage restore` as root (admin password prompt), which puts the DNS back. Blocks on
+    /// the dialog, so call it off the main thread. Returns nil on success, else an error message.
+    static func repairDNSWithAdminPrompt() -> String? {
+        let bin = resolveDaemonBinary()
+        guard FileManager.default.isExecutableFile(atPath: bin) else {
+            return "binary not found: \(bin)"
+        }
+        return runAsAdmin("\(shellQuote(bin)) restore")
+    }
+
+    /// Runs a shell command as root through the macOS admin-password dialog and waits for it.
+    /// Returns nil on success, "cancelled" if the user dismissed the dialog, else the error text.
+    private static func runAsAdmin(_ shellCommand: String) -> String? {
         let appleScript = "do shell script \"\(appleEscape(shellCommand))\" with administrator privileges"
 
         let p = Process()

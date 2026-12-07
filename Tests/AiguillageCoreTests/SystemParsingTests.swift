@@ -92,4 +92,23 @@ import Testing
         #expect(holders == ["en0", "utun7"]) // utun6 (Tailscale) only has a scoped default
         #expect(defaultRouteHolders(routes).contains("utun9"))
     }
+
+    @Test func networkServiceListDropsTheNoteAndTheDisabledMark() {
+        let out = """
+        An asterisk (*) denotes that a network service is disabled.
+        USB 10/100/1000 LAN
+        *Thunderbolt Bridge
+        Wi-Fi
+        iPhone USB
+        """
+        #expect(parseNetworkServiceList(out) == ["USB 10/100/1000 LAN", "Thunderbolt Bridge", "Wi-Fi", "iPhone USB"])
+        #expect(parseNetworkServiceList("") == [])
+    }
+
+    @Test func dnsServerListKeepsAddressesOnly() {
+        #expect(parseDNSServerList("198.18.0.2\n1.1.1.1\n2606:4700:4700::1111\n") == ["198.18.0.2", "1.1.1.1", "2606:4700:4700::1111"])
+        #expect(parseDNSServerList("There aren't any DNS Servers set on Wi-Fi.\n") == [])
+        // An unknown service is an error, not a server list.
+        #expect(parseDNSServerList("Nope is not a recognized network service.\n** Error: The parameters were not valid.\n") == [])
+    }
 }

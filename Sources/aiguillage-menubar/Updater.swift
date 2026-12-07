@@ -173,7 +173,11 @@ enum Updater {
     /// The install script. It mounts the DMG, replaces the bundle, strips quarantine, optionally
     /// refreshes the launchd daemon binary, and schedules a relaunch once this PID exits. The
     /// relaunch is backgrounded in a subshell so an admin `do shell script` returns promptly.
-    private static func installScript(dmg: String, app: String, pid: Int32, refreshDaemon: Bool) -> String {
+    ///
+    /// The installed app is not touched until a complete copy of the new one sits next to it and
+    /// has passed its checks; the replacement is then two renames in the same folder, undone if the
+    /// second fails. Whatever goes wrong before that leaves the running version in place.
+    static func installScript(dmg: String, app: String, pid: Int32, refreshDaemon: Bool) -> String {
         let q = { (s: String) in "'" + s.replacingOccurrences(of: "'", with: "'\\''") + "'" }
         var daemonRefresh = ""
         if refreshDaemon {
@@ -191,19 +195,53 @@ enum Updater {
         DMG=\(q(dmg))
         APP=\(q(app))
         PID=\(pid)
+        NEW="$APP.update-new"
+        OLD="$APP.update-old"
         MNT="$(mktemp -d /tmp/aiguillage-mnt.XXXXXX)"
-        hdiutil attach "$DMG" -nobrowse -noverify -mountpoint "$MNT" >/dev/null
+        cleanup() {
+          hdiutil detach "$MNT" >/dev/null 2>&1 || true
+          rmdir "$MNT" >/dev/null 2>&1 || true
+          rm -rf "$NEW" >/dev/null 2>&1 || true
+        }
+        trap cleanup EXIT
+        if ! hdiutil attach "$DMG" -nobrowse -noverify -mountpoint "$MNT" >/dev/null 2>&1; then
+          echo "Could not open the update's disk image. Nothing was changed." >&2
+          exit 2
+        fi
         SRC="$MNT/Aiguillage.app"
         if [ ! -d "$SRC" ]; then
           SRC="$(find "$MNT" -maxdepth 1 -name '*.app' -print -quit)"
         fi
-        xattr -dr com.apple.quarantine "$SRC" >/dev/null 2>&1 || true
-        rm -rf "$APP"
-        cp -R "$SRC" "$APP"
-        xattr -dr com.apple.quarantine "$APP" >/dev/null 2>&1 || true
+        if [ -z "$SRC" ] || [ ! -d "$SRC" ]; then
+          echo "The update's disk image contains no app. Nothing was changed." >&2
+          exit 3
+        fi
+        # Stage a full copy beside the installed app and check it before anything is replaced.
+        rm -rf "$NEW" "$OLD"
+        cp -R "$SRC" "$NEW"
+        xattr -dr com.apple.quarantine "$NEW" >/dev/null 2>&1 || true
+        EXE="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$NEW/Contents/Info.plist" 2>/dev/null || true)"
+        if [ -z "$EXE" ] || [ ! -x "$NEW/Contents/MacOS/$EXE" ] || [ ! -x "$NEW/Contents/MacOS/aiguillage" ]; then
+          echo "The downloaded app is incomplete. Nothing was changed." >&2
+          exit 4
+        fi
+        if ! codesign --verify --deep --strict "$NEW" >/dev/null 2>&1; then
+          echo "The downloaded app failed its signature check. Nothing was changed." >&2
+          exit 5
+        fi
+        # When this runs as root, keep the app owned by whoever owned it, so the next update can
+        # replace it without a password.
+        if [ "$(id -u)" = 0 ]; then
+          chown -R "$(stat -f '%u:%g' "$APP")" "$NEW" >/dev/null 2>&1 || true
+        fi
+        mv "$APP" "$OLD"
+        if ! mv "$NEW" "$APP"; then
+          mv "$OLD" "$APP"
+          echo "Could not put the new version in place. The current one was kept." >&2
+          exit 6
+        fi
+        rm -rf "$OLD" >/dev/null 2>&1 || true
         \(daemonRefresh)
-        hdiutil detach "$MNT" >/dev/null 2>&1 || true
-        rmdir "$MNT" >/dev/null 2>&1 || true
         # Relaunch after the running menu-bar app exits (backgrounded so an admin prompt returns now).
         ( while kill -0 "$PID" 2>/dev/null; do sleep 0.2; done; sleep 0.4; open "$APP" ) >/dev/null 2>&1 </dev/null &
         exit 0
@@ -214,10 +252,15 @@ enum Updater {
         let p = Process()
         p.executableURL = URL(fileURLWithPath: "/bin/sh")
         p.arguments = [scriptPath]
+        let pipe = Pipe()
+        p.standardError = pipe
         try p.run()
         p.waitUntilExit()
         if p.terminationStatus != 0 {
-            throw UpdateError.message("Install script failed (code \(p.terminationStatus))")
+            // The script says on stderr what stopped it and whether anything was changed.
+            let out = String(decoding: pipe.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            throw UpdateError.message(out.isEmpty ? "Install script failed (code \(p.terminationStatus))" : out)
         }
     }
 

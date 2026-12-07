@@ -1,7 +1,8 @@
 #!/bin/bash
 # Builds Aiguillage.app (menu-bar agent + embedded daemon) and a drag-to-install .dmg.
-# No Xcode and no Apple Developer account needed: the app is ad-hoc signed; Gatekeeper will
-# require a right-click > Open on first launch (documented in the DMG background text).
+# No Apple Developer account needed: the app is ad-hoc signed, so Gatekeeper blocks the first
+# launch until the user allows it (System Settings > Privacy & Security > Open Anyway on macOS 15+,
+# right-click > Open on macOS 14); the steps are in the README.txt placed in the DMG.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -16,14 +17,20 @@ DIST="$ROOT/dist"
 APP="$DIST/$APP_NAME.app"
 DMG="$DIST/$APP_NAME.dmg"
 
-echo "==> swift build -c release"
-swift build -c release >/dev/null
-
-BIN_DIR="$ROOT/.build/release"
+# Universal (Apple silicon + Intel) when the toolchain can do it, else this Mac's architecture.
+# The products' location depends on the SwiftPM version and on these flags, so ask for it.
+ARCH_FLAGS=(--arch arm64 --arch x86_64)
+echo "==> swift build -c release ${ARCH_FLAGS[*]}"
+if ! swift build -c release "${ARCH_FLAGS[@]}" >/dev/null 2>&1; then
+  echo "    universal build not available with this toolchain: building for $(uname -m) only"
+  ARCH_FLAGS=()
+  swift build -c release >/dev/null
+fi
+BIN_DIR="$(swift build -c release ${ARCH_FLAGS[@]+"${ARCH_FLAGS[@]}"} --show-bin-path)"
 [ -x "$BIN_DIR/aiguillage" ] || { echo "missing daemon binary"; exit 1; }
 [ -x "$BIN_DIR/aiguillage-menubar" ] || { echo "missing menubar binary"; exit 1; }
 
-echo "==> assembling $APP_NAME.app ($VERSION, build $BUILD)"
+echo "==> assembling $APP_NAME.app ($VERSION, build $BUILD, $(lipo -archs "$BIN_DIR/aiguillage-menubar"))"
 rm -rf "$DIST"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 
@@ -77,9 +84,12 @@ PLIST
 printf 'APPL????' > "$APP/Contents/PkgInfo"
 
 echo "==> ad-hoc codesign"
-# Sign the embedded daemon first, then the app bundle (deep).
-codesign --force --sign - "$APP/Contents/MacOS/aiguillage" >/dev/null 2>&1 || true
-codesign --force --deep --sign - "$APP" >/dev/null 2>&1 || true
+# Sign the embedded daemon first, then the app bundle (deep). A failure stops the build: on Apple
+# silicon a binary with a missing or broken signature is killed at launch, and the in-app updater
+# refuses a bundle that does not verify.
+codesign --force --sign - "$APP/Contents/MacOS/aiguillage" 2>/dev/null
+codesign --force --deep --sign - "$APP" 2>/dev/null
+codesign --verify --deep --strict "$APP"
 
 echo "==> building $APP_NAME.dmg"
 STAGE="$DIST/dmg"
@@ -89,9 +99,15 @@ ln -s /Applications "$STAGE/Applications"
 cat > "$STAGE/README.txt" <<'TXT'
 Installing Aiguillage
 =====================
+Requires macOS 14 or later.
+
 1. Drag Aiguillage.app into the Applications folder (next to this file).
-2. First launch: right-click the app > Open (app not signed by Apple), then
-   "Open" in the dialog. Once only.
+2. First launch, once only. The app is not signed by Apple, so macOS refuses
+   to open it until you allow it:
+   - macOS 15 and later: double-click the app and dismiss the warning. Then
+     open System Settings > Privacy & Security, scroll down to the message
+     saying Aiguillage was blocked, click "Open Anyway" and confirm.
+   - macOS 14: right-click the app > Open, then "Open" in the dialog.
 3. The icon (a railway switch) appears in the menu bar, top right.
 4. "Start the daemon…" asks for the admin password (network routing requires
    root). The daemon then runs in the background.
