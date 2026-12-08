@@ -2,7 +2,7 @@ import AiguillageCore
 import AppKit
 
 /// Owns the status-bar item and its menu. Polls the daemon socket every ~2 s while the menu is open
-/// and ~5 s otherwise, reflects state in an SF Symbol, and drives the Start/Stop/mode controls.
+/// and ~5 s otherwise, reflects state in the icon, and drives the Start/Stop/mode controls.
 final class StatusController: NSObject, NSMenuDelegate {
     private let statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
     private let menu = NSMenu()
@@ -60,35 +60,28 @@ final class StatusController: NSObject, NSMenuDelegate {
 
     // MARK: Icon
 
-    private enum Overall { case stopped, healthy, degraded, down }
-
-    private func overall(_ s: StatusSnapshot?) -> Overall {
-        guard let s else { return dnsStuck ? .down : .stopped } // stopped with the DNS still on us: nothing resolves
-        if s.links.isEmpty { return .down }
-        let ups = s.links.filter { $0.state == "up" }.count
-        if ups == s.links.count { return .healthy }
-        if ups == 0 { return .down }
-        return .degraded
-    }
-
     private func updateIcon(for s: StatusSnapshot?) {
-        // "arrow.triangle.branch" reads as a railway switch (an "aiguillage") — it fits a tool
-        // that routes traffic down one of two tracks. State is carried by colour so it reads at a
-        // glance; the system colours below adapt to a light or dark menu bar.
-        let color: NSColor
-        switch overall(s) {
-        case .stopped:  color = .secondaryLabelColor
+        // A railway switch (an "aiguillage"): the main line is the primary link, the branch the
+        // secondary. An arm is solid while its link carries traffic and faint otherwise, so the
+        // state reads from the shape; the colour repeats it for a glance. System colours follow a
+        // light or dark menu bar. Stopped is the whole switch as a plain template image, tinted by
+        // the system like any idle menu-bar icon.
+        let state = MenuBarState(snapshot: s, dnsStuck: dnsStuck)
+        let stopped = state.overall == .stopped
+        let color: NSColor?
+        switch state.overall {
+        case .stopped:  color = nil
         case .healthy:  color = .systemGreen
         case .degraded: color = .systemOrange
         case .down:     color = .systemRed
         }
-        let base = NSImage(systemSymbolName: "arrow.triangle.branch", accessibilityDescription: "Aiguillage")
-            ?? NSImage(systemSymbolName: "arrow.left.arrow.right", accessibilityDescription: "Aiguillage")
-        let cfg = NSImage.SymbolConfiguration(pointSize: 15, weight: .medium)
-            .applying(NSImage.SymbolConfiguration(paletteColors: [color]))
-        let image = base?.withSymbolConfiguration(cfg)
-        image?.isTemplate = false // keep the state colour (a template image renders monochrome)
+        let image = SwitchGlyph.menuBarImage(mainLive: stopped || state.primaryLive,
+                                             branchLive: stopped || state.secondaryLive,
+                                             blocked: state.overall == .down, color: color)
+        let spoken = "Aiguillage: \(state.summary)"
+        image.accessibilityDescription = spoken
         statusItem.button?.image = image
+        statusItem.button?.toolTip = spoken
     }
 
     // MARK: Menu

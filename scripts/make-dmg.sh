@@ -43,21 +43,14 @@ cp "$BIN_DIR/aiguillage-menubar" "$APP/Contents/MacOS/$EXE"
 cp "$BIN_DIR/aiguillage"         "$APP/Contents/MacOS/aiguillage"
 chmod +x "$APP/Contents/MacOS/$EXE" "$APP/Contents/MacOS/aiguillage"
 
-# Icon: render 1024 PNG, expand to an iconset, pack to .icns.
+# Icon: drawn at every size iconutil expects, then packed to .icns. The renderer is compiled with
+# the menu-bar glyph so that both show the same switch.
 echo "==> icon"
 ICONSET="$DIST/AppIcon.iconset"
-mkdir -p "$ICONSET"
-swift "$ROOT/scripts/appicon.swift" "$DIST/icon_1024.png" >/dev/null
-for s in 16 32 64 128 256 512 1024; do
-  sips -z $s $s "$DIST/icon_1024.png" --out "$ICONSET/icon_${s}x${s}.png" >/dev/null
-done
-# Retina (@2x) variants expected by iconutil.
-cp "$ICONSET/icon_32x32.png"     "$ICONSET/icon_16x16@2x.png"
-cp "$ICONSET/icon_64x64.png"     "$ICONSET/icon_32x32@2x.png"
-cp "$ICONSET/icon_256x256.png"   "$ICONSET/icon_128x128@2x.png"
-cp "$ICONSET/icon_512x512.png"   "$ICONSET/icon_256x256@2x.png"
-cp "$ICONSET/icon_1024x1024.png" "$ICONSET/icon_512x512@2x.png"
-rm -f "$ICONSET/icon_64x64.png" "$ICONSET/icon_1024x1024.png"
+rm -rf "$ICONSET"
+swiftc -parse-as-library "$ROOT/scripts/appicon.swift" \
+  "$ROOT/Sources/aiguillage-menubar/SwitchGlyph.swift" -o "$DIST/appicon"
+"$DIST/appicon" "$ICONSET"
 iconutil -c icns "$ICONSET" -o "$APP/Contents/Resources/AppIcon.icns"
 
 cat > "$APP/Contents/Info.plist" <<PLIST
@@ -118,7 +111,7 @@ TXT
 
 rm -f "$DMG"
 hdiutil create -volname "$APP_NAME" -srcfolder "$STAGE" -ov -format UDZO "$DMG" >/dev/null
-rm -rf "$STAGE" "$ICONSET" "$DIST/icon_1024.png"
+rm -rf "$STAGE" "$ICONSET" "$DIST/appicon"
 
 echo
 echo "OK -> $DMG"
