@@ -21,8 +21,11 @@ Requires macOS 14 or later. The app is a universal build (Apple silicon and Inte
 half is compiled but has not been run on an Intel Mac yet.
 
 1. Open the `.dmg`, drag **`Aiguillage.app`** into `Applications`.
-2. First launch, once only. The app is ad-hoc signed, not by Apple, so macOS refuses to open it
-   until you allow it:
+2. Open it. Releases after v0.1.5 are signed with a Developer ID and notarized by Apple, so they
+   open like any other app.
+
+   v0.1.5 and earlier, and a build you make yourself, are ad-hoc signed: macOS refuses to open
+   them until you allow it, once.
    - **macOS 15 and later**: double-click the app and dismiss the warning, then open **System
      Settings → Privacy & Security**, scroll down to the message saying Aiguillage was blocked,
      click **Open Anyway** and confirm. (Right-click → Open no longer bypasses this.)
@@ -134,26 +137,30 @@ The menu-bar app checks GitHub Releases for a newer version (quietly on launch, 
 6 hours, and when you open the menu). When one is available, the menu shows a bold **⬆ Update to
 vX.Y.Z…** item; **Check for Updates…** forces a check any time.
 
-Clicking **Update** downloads the release DMG, installs it over the running `Aiguillage.app`, strips
-the `com.apple.quarantine` xattr (so Gatekeeper does **not** block the new build the way it blocks a
-first install), and relaunches. The new version is copied next to the installed one and checked
-(complete bundle, valid signature) before anything is replaced; if a check fails, the version you
-have stays as it is. If the daemon is installed as a launchd service, its binary in
-`/usr/local/bin` is refreshed and kickstarted too — that step asks for your admin password once;
-a menu-bar-launched daemon just picks up the new binary the next time it starts.
+Clicking **Update** downloads the release DMG, installs it over the running `Aiguillage.app` and
+relaunches. The new version is copied next to the installed one and checked before anything is
+replaced: complete bundle, valid signature and, once the installed app is signed with a Developer
+ID, a signature from the same developer. If a check fails, the version you have stays as it is.
+An ad-hoc signed install (v0.1.5 and earlier) has no developer to compare with, so it updates to a
+signed release without that last check. If the daemon is installed as a launchd service, its
+binary in `/usr/local/bin` is refreshed and kickstarted too — that step asks for your admin
+password once; a menu-bar-launched daemon just picks up the new binary the next time it starts.
 
-No Sparkle and no signing keys: this matches the ad-hoc, no-Developer-account distribution. The
-updater only self-installs when running from an installed `.app`; a bare `.build/release` binary
-just opens the releases page.
+No Sparkle: the updater reads GitHub Releases itself. It only self-installs when running from an
+installed `.app`; a bare `.build/release` binary just opens the releases page.
 
 ### Publishing a version
 
 Every pull request merged into `main` is published as a version by
 `.github/workflows/release.yml`: the patch number goes up by one (`v0.1.4` → `v0.1.5`), the commit
-is tagged, and `Aiguillage.dmg` is attached to a GitHub release whose notes are the pull request's
-description. Installed apps then offer it as an update. Give a pull request the `no-release` label
-to merge it without a version. For a minor or major version, push the tag by hand (`v0.2.0`); the
-next merge counts on from it.
+is tagged, and `Aiguillage.dmg` is attached to a GitHub release named after the version, whose
+notes are the pull request's title and description. Installed apps then offer it as an update.
+Give a pull request the `no-release` label to merge it without a version. For a minor or major
+version, push the tag by hand (`v0.2.0`); the next merge counts on from it.
+
+The release build signs the app and the disk image with the Developer ID, has Apple notarize
+both and staples the tickets. It refuses to build without the five repository secrets listed
+under [Packaging](#packaging). Pull requests never see the secrets: their builds are signed ad hoc.
 
 ## Forcing a domain onto a link
 
@@ -284,6 +291,35 @@ sudo .build/release/aiguillage up --selftest --verbose   # "selftest <if>: ok/�
 `up` options: `--primary IF`, `--secondary IF` (otherwise: Wi-Fi = primary, the other interface =
 secondary), `--mode race|failover`, `--dns-mode auto|networksetup|dynamicstore|none`, `--rule`,
 `--no-default-rules`, `--selftest`, `--verbose`.
+
+## Packaging
+
+```sh
+bash scripts/make-dmg.sh       # dist/Aiguillage.app and dist/Aiguillage.dmg, ad-hoc signed
+```
+
+| Variable | What |
+| --- | --- |
+| `AIGUILLAGE_SIGN_IDENTITY` | Code signing identity (name or SHA-1 from `security find-identity -v -p codesigning`). Default: ad hoc. With an identity, the daemon, the app and the disk image are signed with it; the daemon and the app get the hardened runtime and a secure timestamp. |
+| `AIGUILLAGE_NOTARIZE` | Set to `1` to have Apple notarize the app, then the disk image, and staple both (`scripts/notarize.sh`). Needs an identity and the credentials below. |
+| `NOTARY_PROFILE` | Notarization credentials: a keychain profile made once with `xcrun notarytool store-credentials`. Or `APPLE_API_KEY_PATH`, `APPLE_API_KEY_ID`, `APPLE_API_ISSUER_ID` (an App Store Connect API key), or `APPLE_ID`, `APPLE_TEAM_ID`, `APPLE_APP_PASSWORD`. |
+
+A signed, notarized build by hand:
+
+```sh
+export AIGUILLAGE_SIGN_IDENTITY="Developer ID Application: Jane Doe (TEAMID)"
+export NOTARY_PROFILE=aiguillage-notary
+AIGUILLAGE_NOTARIZE=1 bash scripts/make-dmg.sh
+```
+
+The release workflow does the same with these repository secrets:
+
+| Secret | What |
+| --- | --- |
+| `DEVELOPER_ID_CERTIFICATE_P12` | The "Developer ID Application" certificate and its private key, exported as `.p12`, in base64. |
+| `DEVELOPER_ID_CERTIFICATE_PASSWORD` | The password chosen at export. |
+| `APPLE_API_KEY_P8` | An App Store Connect API key (the contents of the `.p8` file), used only to notarize. |
+| `APPLE_API_KEY_ID`, `APPLE_API_ISSUER_ID` | That key's ID and the issuer ID shown above the list of keys. |
 
 ## Limitations
 
