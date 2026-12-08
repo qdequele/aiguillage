@@ -97,9 +97,11 @@ sudo .build/release/aiguillage up --verbose --mode failover
 A small AppKit app (`aiguillage-menubar`, embedded in `Aiguillage.app`) adds an icon to the menu
 bar: the state of each link (Wi-Fi / iPhone USB) with a colored dot, RTT, bytes, the primary link,
 the current mode, the number of active TCP/UDP flows, and the routing rules with the number of
-pinned flows. The icon is the SF symbol `arrow.triangle.branch` (a railway switch), **colored by
-the overall state**: gray (stopped), green (healthy), orange (degraded — one link down/captive),
-red (everything down).
+pinned flows. The icon is a railway switch: the straight line is the primary link, the branch the
+secondary. **Its shape and its color both follow the state**: an arm is solid while its link
+carries traffic and faint when it does not. Green is healthy, orange is degraded (one link
+down/captive), red with a buffer stop across the track is everything down, and a plain monochrome
+icon is stopped.
 
 In dev, without a bundle:
 
