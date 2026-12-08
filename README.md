@@ -146,6 +146,15 @@ No Sparkle and no signing keys: this matches the ad-hoc, no-Developer-account di
 updater only self-installs when running from an installed `.app`; a bare `.build/release` binary
 just opens the releases page.
 
+### Publishing a version
+
+Every pull request merged into `main` is published as a version by
+`.github/workflows/release.yml`: the patch number goes up by one (`v0.1.4` → `v0.1.5`), the commit
+is tagged, and `Aiguillage.dmg` is attached to a GitHub release whose notes are the pull request's
+description. Installed apps then offer it as an update. Give a pull request the `no-release` label
+to merge it without a version. For a minor or major version, push the tag by hand (`v0.2.0`); the
+next merge counts on from it.
+
 ## Forcing a domain onto a link
 
 > Requires `--dns-mode networksetup` (so: without Tailscale, or by forcing it). In `none` mode

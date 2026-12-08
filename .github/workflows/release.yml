@@ -1,0 +1,86 @@
+name: Release
+
+# Every pull request merged into main becomes a version: the patch number goes up by one, the
+# commit is tagged, and the DMG is published as a GitHub release, which is where the in-app
+# updater looks. Label a pull request `no-release` to merge it without a version. For a minor or
+# major version, push that tag by hand (vX.Y.0): the next merge counts on from it.
+
+on:
+  push:
+    branches: [main]
+
+# One release at a time, and never cancelled halfway through. If several merges pile up while one
+# release is building, only the newest waits its turn; it contains the others' changes.
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+permissions:
+  contents: write      # push the tag, create the release
+  pull-requests: read  # read the merged pull request's title, text and labels
+
+jobs:
+  release:
+    name: Tag and publish
+    runs-on: macos-latest
+    timeout-minutes: 30
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0 # all tags: the next version and `git describe` both need them
+
+      - name: Find the merged pull request
+        id: pr
+        run: |
+          number="$(gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA/pulls" \
+            --jq '[.[] | select(.merged_at != null)][0].number // empty')"
+          if [ -z "$number" ]; then
+            echo "No merged pull request for $GITHUB_SHA: nothing to release."
+            exit 0
+          fi
+          labels="$(gh pr view "$number" --repo "$GITHUB_REPOSITORY" --json labels --jq '.labels[].name')"
+          if grep -qx 'no-release' <<<"$labels"; then
+            echo "Pull request #$number is labelled no-release."
+            exit 0
+          fi
+          if git describe --tags --exact-match --match 'v[0-9]*' HEAD >/dev/null 2>&1; then
+            echo "This commit already has a version tag."
+            exit 0
+          fi
+          echo "number=$number" >> "$GITHUB_OUTPUT"
+
+      - name: Test
+        if: steps.pr.outputs.number
+        run: swift test
+
+      # The tag is made locally first, because make-dmg.sh takes the app's version from
+      # `git describe --tags`. It is only pushed once the build has succeeded.
+      - name: Build the DMG
+        id: build
+        if: steps.pr.outputs.number
+        run: |
+          tag="$(bash scripts/next-version.sh)"
+          git tag "$tag"
+          bash scripts/make-dmg.sh
+          built="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' dist/Aiguillage.app/Contents/Info.plist)"
+          if [ "$built" != "$tag" ]; then
+            echo "The app reports version $built, expected $tag."
+            exit 1
+          fi
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+
+      - name: Publish
+        if: steps.pr.outputs.number
+        env:
+          NUMBER: ${{ steps.pr.outputs.number }}
+          TAG: ${{ steps.build.outputs.tag }}
+        run: |
+          title="$(gh pr view "$NUMBER" --repo "$GITHUB_REPOSITORY" --json title --jq .title)"
+          notes="$RUNNER_TEMP/notes.md"
+          gh pr view "$NUMBER" --repo "$GITHUB_REPOSITORY" --json body --jq .body > "$notes"
+          printf '\nPull request: #%s\n' "$NUMBER" >> "$notes"
+          git push origin "refs/tags/$TAG"
+          gh release create "$TAG" dist/Aiguillage.dmg --repo "$GITHUB_REPOSITORY" --verify-tag \
+            --title "$TAG — $title" --notes-file "$notes"
