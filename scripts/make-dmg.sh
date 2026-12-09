@@ -1,9 +1,24 @@
 #!/bin/bash
 # Builds Aiguillage.app (menu-bar agent + embedded daemon) and a drag-to-install .dmg.
-# No Apple Developer account needed: the app is ad-hoc signed, so Gatekeeper blocks the first
-# launch until the user allows it (System Settings > Privacy & Security > Open Anyway on macOS 15+,
-# right-click > Open on macOS 14); the steps are in the README.txt placed in the DMG.
+#
+# Environment:
+#   AIGUILLAGE_SIGN_IDENTITY  code signing identity, e.g. "Developer ID Application: Jane Doe (TEAMID)"
+#                             or its SHA-1 from `security find-identity -v -p codesigning`.
+#                             Default: "-", an ad-hoc signature, which needs no Apple Developer
+#                             account; Gatekeeper then blocks the first launch until the user allows
+#                             it (the steps are in the README.txt placed in the DMG). With an
+#                             identity, the daemon and the app get the hardened runtime and a secure
+#                             timestamp, which notarization requires, and the DMG is signed too.
+#   AIGUILLAGE_NOTARIZE       "1" to have Apple notarize the app, then the DMG, and staple both.
+#                             Needs an identity and the credentials scripts/notarize.sh reads.
 set -euo pipefail
+
+IDENTITY="${AIGUILLAGE_SIGN_IDENTITY:--}"
+NOTARIZE="${AIGUILLAGE_NOTARIZE:-0}"
+if [ "$NOTARIZE" = 1 ] && [ "$IDENTITY" = "-" ]; then
+  echo "AIGUILLAGE_NOTARIZE=1 needs AIGUILLAGE_SIGN_IDENTITY: Apple does not notarize an ad-hoc signature" >&2
+  exit 2
+fi
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
@@ -76,31 +91,51 @@ PLIST
 
 printf 'APPL????' > "$APP/Contents/PkgInfo"
 
-echo "==> ad-hoc codesign"
-# Sign the embedded daemon first, then the app bundle (deep). A failure stops the build: on Apple
-# silicon a binary with a missing or broken signature is killed at launch, and the in-app updater
-# refuses a bundle that does not verify.
-codesign --force --sign - "$APP/Contents/MacOS/aiguillage" 2>/dev/null
-codesign --force --deep --sign - "$APP" 2>/dev/null
+# Signatures, inside out: the daemon, then the app. A failure stops the build: on Apple silicon a
+# binary with a missing or broken signature is killed at launch, and the in-app updater refuses a
+# bundle that does not verify.
+SIGN=(codesign --force --sign "$IDENTITY")
+if [ "$IDENTITY" = "-" ]; then
+  echo "==> ad-hoc codesign"
+else
+  echo "==> codesign ($IDENTITY)"
+  SIGN+=(--timestamp --options runtime)
+fi
+"${SIGN[@]}" --identifier "$BUNDLE_ID.daemon" "$APP/Contents/MacOS/aiguillage"
+"${SIGN[@]}" "$APP"
 codesign --verify --deep --strict "$APP"
+
+# Before the DMG is built, so that it takes the stapled app: the app then opens offline too.
+if [ "$NOTARIZE" = 1 ]; then
+  bash "$ROOT/scripts/notarize.sh" "$APP"
+fi
+
+# An ad-hoc signed app is blocked by Gatekeeper on first launch; one signed with a Developer ID and
+# notarized opens like any other app.
+if [ "$IDENTITY" = "-" ]; then
+  FIRST_LAUNCH='2. First launch, once only. This build is not signed by Apple, so macOS refuses
+   to open it until you allow it:
+   - macOS 15 and later: double-click the app and dismiss the warning. Then
+     open System Settings > Privacy & Security, scroll down to the message
+     saying Aiguillage was blocked, click "Open Anyway" and confirm.
+   - macOS 14: right-click the app > Open, then "Open" in the dialog.'
+else
+  FIRST_LAUNCH='2. Open Aiguillage from Applications.'
+fi
 
 echo "==> building $APP_NAME.dmg"
 STAGE="$DIST/dmg"
 mkdir -p "$STAGE"
-cp -R "$APP" "$STAGE/"
+# ditto keeps the code signature, the stapled ticket and extended attributes.
+ditto "$APP" "$STAGE/$APP_NAME.app"
 ln -s /Applications "$STAGE/Applications"
-cat > "$STAGE/README.txt" <<'TXT'
+cat > "$STAGE/README.txt" <<TXT
 Installing Aiguillage
 =====================
 Requires macOS 14 or later.
 
 1. Drag Aiguillage.app into the Applications folder (next to this file).
-2. First launch, once only. The app is not signed by Apple, so macOS refuses
-   to open it until you allow it:
-   - macOS 15 and later: double-click the app and dismiss the warning. Then
-     open System Settings > Privacy & Security, scroll down to the message
-     saying Aiguillage was blocked, click "Open Anyway" and confirm.
-   - macOS 14: right-click the app > Open, then "Open" in the dialog.
+$FIRST_LAUNCH
 3. The icon (a railway switch) appears in the menu bar, top right.
 4. "Start the daemon…" asks for the admin password (network routing requires
    root). The daemon then runs in the background.
@@ -112,6 +147,12 @@ TXT
 rm -f "$DMG"
 hdiutil create -volname "$APP_NAME" -srcfolder "$STAGE" -ov -format UDZO "$DMG" >/dev/null
 rm -rf "$STAGE" "$ICONSET" "$DIST/appicon"
+if [ "$IDENTITY" != "-" ]; then
+  codesign --force --sign "$IDENTITY" --timestamp "$DMG"
+fi
+if [ "$NOTARIZE" = 1 ]; then
+  bash "$ROOT/scripts/notarize.sh" "$DMG"
+fi
 
 echo
 echo "OK -> $DMG"

@@ -1,9 +1,10 @@
 name: Release
 
 # Every pull request merged into main becomes a version: the patch number goes up by one, the
-# commit is tagged, and the DMG is published as a GitHub release, which is where the in-app
-# updater looks. Label a pull request `no-release` to merge it without a version. For a minor or
-# major version, push that tag by hand (vX.Y.0): the next merge counts on from it.
+# commit is tagged, and the DMG, signed with the Developer ID and notarized, is published as a
+# GitHub release, which is where the in-app updater looks. Label a pull request `no-release` to
+# merge it without a version. For a minor or major version, push that tag by hand (vX.Y.0): the
+# next merge counts on from it.
 
 on:
   push:
@@ -23,7 +24,7 @@ jobs:
   release:
     name: Tag and publish
     runs-on: macos-latest
-    timeout-minutes: 30
+    timeout-minutes: 60 # two notarizations, each waiting on Apple
     env:
       GH_TOKEN: ${{ github.token }}
     steps:
@@ -55,21 +56,83 @@ jobs:
         if: steps.pr.outputs.number
         run: swift test
 
+      # A release is signed with the Developer ID and notarized, or it is not made: an ad-hoc
+      # signed one would be blocked by Gatekeeper, and refused by the updater of a signed install.
+      - name: Import the signing certificate
+        if: steps.pr.outputs.number
+        env:
+          CERTIFICATE_P12: ${{ secrets.DEVELOPER_ID_CERTIFICATE_P12 }}
+          CERTIFICATE_PASSWORD: ${{ secrets.DEVELOPER_ID_CERTIFICATE_PASSWORD }}
+        run: |
+          if [[ -z "$CERTIFICATE_P12" ]]; then
+            echo "::error::No Developer ID certificate. Set the DEVELOPER_ID_CERTIFICATE_P12 and DEVELOPER_ID_CERTIFICATE_PASSWORD secrets (README, Packaging)."
+            exit 1
+          fi
+          KEYCHAIN="$RUNNER_TEMP/signing.keychain-db"
+          KEYCHAIN_PASSWORD="$(uuidgen)"
+          security create-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN"
+          security set-keychain-settings -lut 21600 "$KEYCHAIN"
+          security unlock-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN"
+          # The certificate only exists as a file for the import.
+          printf '%s' "$CERTIFICATE_P12" | base64 --decode > "$RUNNER_TEMP/certificate.p12"
+          security import "$RUNNER_TEMP/certificate.p12" -P "$CERTIFICATE_PASSWORD" -f pkcs12 -k "$KEYCHAIN" -T /usr/bin/codesign
+          rm -f "$RUNNER_TEMP/certificate.p12"
+          security set-key-partition-list -S apple-tool:,apple: -k "$KEYCHAIN_PASSWORD" "$KEYCHAIN" > /dev/null
+          security list-keychains -d user -s "$KEYCHAIN" $(security list-keychains -d user | tr -d '"')
+          identity="$(security find-identity -v -p codesigning "$KEYCHAIN" | awk '/Developer ID Application/ { print $2; exit }')"
+          if [[ -z "$identity" ]]; then
+            echo "::error::DEVELOPER_ID_CERTIFICATE_P12 holds no \"Developer ID Application\" certificate with its private key."
+            exit 1
+          fi
+          echo "AIGUILLAGE_SIGN_IDENTITY=$identity" >> "$GITHUB_ENV"
+
+      - name: Prepare the notarization key
+        if: steps.pr.outputs.number
+        env:
+          APPLE_API_KEY_P8: ${{ secrets.APPLE_API_KEY_P8 }}
+          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          APPLE_API_ISSUER_ID: ${{ secrets.APPLE_API_ISSUER_ID }}
+        run: |
+          if [[ -z "$APPLE_API_KEY_P8" || -z "$APPLE_API_KEY_ID" || -z "$APPLE_API_ISSUER_ID" ]]; then
+            echo "::error::Notarization needs the APPLE_API_KEY_P8, APPLE_API_KEY_ID and APPLE_API_ISSUER_ID secrets (README, Packaging)."
+            exit 1
+          fi
+          # The key file stays in the runner's temporary folder, outside the checkout. The secret
+          # is the .p8 file's text; one stored in base64 is decoded.
+          key="$RUNNER_TEMP/notary-key.p8"
+          if grep -q 'BEGIN PRIVATE KEY' <<<"$APPLE_API_KEY_P8"; then
+            printf '%s\n' "$APPLE_API_KEY_P8" > "$key"
+          else
+            printf '%s' "$APPLE_API_KEY_P8" | base64 --decode > "$key"
+          fi
+          echo "APPLE_API_KEY_PATH=$key" >> "$GITHUB_ENV"
+          echo "APPLE_API_KEY_ID=$APPLE_API_KEY_ID" >> "$GITHUB_ENV"
+          echo "APPLE_API_ISSUER_ID=$APPLE_API_ISSUER_ID" >> "$GITHUB_ENV"
+
       # The tag is made locally first, because make-dmg.sh takes the app's version from
       # `git describe --tags`. It is only pushed once the build has succeeded.
-      - name: Build the DMG
+      - name: Build, sign and notarize the DMG
         id: build
         if: steps.pr.outputs.number
+        env:
+          AIGUILLAGE_NOTARIZE: "1"
         run: |
           tag="$(bash scripts/next-version.sh)"
           git tag "$tag"
           bash scripts/make-dmg.sh
+          codesign -dv --verbose=2 dist/Aiguillage.app 2>&1 | grep -E "^(Authority|TeamIdentifier|Timestamp)"
           built="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' dist/Aiguillage.app/Contents/Info.plist)"
           if [ "$built" != "$tag" ]; then
             echo "The app reports version $built, expected $tag."
             exit 1
           fi
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
+
+      - name: Remove the signing keychain and the notarization key
+        if: always()
+        run: |
+          security delete-keychain "$RUNNER_TEMP/signing.keychain-db" 2> /dev/null || true
+          rm -f "$RUNNER_TEMP/notary-key.p8"
 
       - name: Publish
         if: steps.pr.outputs.number
@@ -79,8 +142,10 @@ jobs:
         run: |
           title="$(gh pr view "$NUMBER" --repo "$GITHUB_REPOSITORY" --json title --jq .title)"
           notes="$RUNNER_TEMP/notes.md"
-          gh pr view "$NUMBER" --repo "$GITHUB_REPOSITORY" --json body --jq .body > "$notes"
+          # The release is named after its version alone; the pull request's title opens the notes.
+          printf '## %s\n\n' "$title" > "$notes"
+          gh pr view "$NUMBER" --repo "$GITHUB_REPOSITORY" --json body --jq .body >> "$notes"
           printf '\nPull request: #%s\n' "$NUMBER" >> "$notes"
           git push origin "refs/tags/$TAG"
           gh release create "$TAG" dist/Aiguillage.dmg --repo "$GITHUB_REPOSITORY" --verify-tag \
-            --title "$TAG — $title" --notes-file "$notes"
+            --title "$TAG" --notes-file "$notes"

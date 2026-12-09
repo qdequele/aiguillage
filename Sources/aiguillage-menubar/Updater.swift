@@ -1,10 +1,11 @@
 import AppKit
 import Foundation
 
-/// Self-contained in-app updater against GitHub Releases. No Sparkle, no signing keys: the app is
-/// ad-hoc signed and distributed as a DMG, so updating means swapping the `.app` bundle in place and
-/// stripping the `com.apple.quarantine` xattr off the copy (otherwise Gatekeeper would force the
-/// right-click → Open dance again on the downloaded build).
+/// Self-contained in-app updater against GitHub Releases, without Sparkle: the app is distributed
+/// as a DMG, so updating means swapping the `.app` bundle in place. Releases are signed with a
+/// Developer ID and notarized; once the installed app carries that signature, only an app signed by
+/// the same team can replace it. The `com.apple.quarantine` xattr is stripped off the copy, which
+/// matters for an ad-hoc signed build (Gatekeeper would block it again as on a first install).
 ///
 /// Flow: check the `releases/latest` API → compare to the running bundle's version → on confirm,
 /// download the DMG, run an install script that mounts it, replaces this bundle, (optionally)
@@ -183,8 +184,11 @@ enum Updater {
         if refreshDaemon {
             daemonRefresh = """
             if [ -f /Library/LaunchDaemons/com.qdequelen.aiguillage.plist ]; then
-              cp "$APP/Contents/MacOS/aiguillage" /usr/local/bin/aiguillage
-              codesign --force --sign - /usr/local/bin/aiguillage >/dev/null 2>&1 || true
+              # A copy keeps the signature it was built with. Writing it under another name and
+              # renaming gives the path a new file: overwriting the old one in place would leave the
+              # system with the previous binary's cached signature, and it kills what no longer matches.
+              cp "$APP/Contents/MacOS/aiguillage" /usr/local/bin/aiguillage.update-new
+              mv -f /usr/local/bin/aiguillage.update-new /usr/local/bin/aiguillage
               launchctl kickstart -k system/com.qdequelen.aiguillage >/dev/null 2>&1 || true
             fi
             """
@@ -228,6 +232,14 @@ enum Updater {
         if ! codesign --verify --deep --strict "$NEW" >/dev/null 2>&1; then
           echo "The downloaded app failed its signature check. Nothing was changed." >&2
           exit 5
+        fi
+        # An app signed by a developer team is only replaced by one from the same team. An ad-hoc
+        # signed app (the releases before Developer ID signing) has no team and accepts either.
+        team() { codesign -dv "$1" 2>&1 | sed -n 's/^TeamIdentifier=//p'; }
+        OLD_TEAM="$(team "$APP")"
+        if [ -n "$OLD_TEAM" ] && [ "$OLD_TEAM" != "not set" ] && [ "$(team "$NEW")" != "$OLD_TEAM" ]; then
+          echo "The downloaded app is not signed by the developer of the installed one. Nothing was changed." >&2
+          exit 7
         fi
         # When this runs as root, keep the app owned by whoever owned it, so the next update can
         # replace it without a password.
