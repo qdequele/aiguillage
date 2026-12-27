@@ -8,6 +8,9 @@ when the Wi-Fi is "connected but dead".
 No Network Extension, no developer account, no server. Swift + SwiftPM only (Command Line Tools,
 no Xcode).
 
+**The iPhone must be plugged in by USB.** The Mac joins one Wi-Fi network at a time, so picking the
+iPhone's hotspot in the Wi-Fi menu leaves the train's Wi-Fi: that is one link, not two.
+
 ## Installation
 
 Three ways, from the simplest to the most low-level.
@@ -89,7 +92,9 @@ sudo .build/release/aiguillage up --verbose --mode failover
 - **IPv6**: captured and refused (RST on SYNs), applications fall back to IPv4.
 - **Link health**: an HTTP probe to `http://captive.apple.com/hotspot-detect.html` bound to each
   link (every 2 s, 5 s for the iPhone when Wi-Fi is fine, 1 s for a down link). States
-  `up` / `captive` / `down`; `down` after 2 failures, `up` after 3 successes. When a link goes
+  `up` / `captive` / `down`; `down` after 2 failures, `up` after 3 successes. Some networks answer
+  that page and block the rest: when real connections to 3 destinations fail, the link goes `down`,
+  and a probe then only counts if an HTTPS server (1.1.1.1 or 8.8.8.8) also answers. When a link goes
   down, its TCP connections are cut (RST) so apps reconnect over the other.
 
 ## Menu bar
@@ -273,7 +278,7 @@ Failover test (two links): plug in the iPhone over USB, then kill the Wi-Fi "wit
 
 ```sh
 swift build -c release
-swift test                                   # 67 tests (Swift Testing)
+swift test                                   # 80 tests (Swift Testing)
 
 # test IP_BOUND_IF + a raw connect WITHOUT routes (when `up` is NOT running):
 sudo .build/release/aiguillage bindtest en0 1.1.1.1 443

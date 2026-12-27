@@ -64,6 +64,11 @@ enum LinkDiscovery {
             .sorted { $0.name < $1.name }
     }
 
+    /// Whether macOS marks the interface's current network as metered (a Personal Hotspot is).
+    static func isExpensive(_ interface: String) -> Bool {
+        parseIsExpensive((try? run("/usr/sbin/ipconfig", ["getsummary", interface], allowFailure: true)) ?? "")
+    }
+
     /// The link's own resolvers: SCDynamicStore state first, then the DHCP option via ipconfig,
     /// then public fallbacks. Our own 198.18.0.0/15 addresses are always filtered out (in
     /// networksetup mode the service DNS points at 198.18.0.2).

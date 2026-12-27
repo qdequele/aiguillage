@@ -168,7 +168,8 @@ final class Engine {
                                       resolvers: l.info.resolvers.map(\.description), state: l.state.rawValue,
                                       rttMs: l.health.rtt.map { Int(($0 * 1000).rounded()) },
                                       bytesUp: l.bytesUp, bytesDown: l.bytesDown,
-                                      activeTCP: l.activeTCP, activeUDP: l.activeUDP)
+                                      activeTCP: l.activeTCP, activeUDP: l.activeUDP,
+                                      viaHotspot: l.info.isWiFi ? l.isExpensive : nil)
         }
         var flows: [StatusSnapshot.FlowStatus] = []
         for r in tcp.activeRelays.prefix(400) {

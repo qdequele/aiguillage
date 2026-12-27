@@ -128,7 +128,8 @@ final class StatusController: NSObject, NSMenuDelegate {
                 default: color = .systemRed
                 }
                 let rtt = link.rttMs.map { "\($0)ms" } ?? "-"
-                var text = "\(link.displayName) — \(link.state) · \(rtt) · \u{2191}\(formatBytes(link.bytesUp)) \u{2193}\(formatBytes(link.bytesDown)) · tcp \(link.activeTCP) udp \(link.activeUDP)"
+                let name = link.viaHotspot == true ? "\(link.displayName) (phone hotspot)" : link.displayName
+                var text = "\(name) — \(link.state) · \(rtt) · \u{2191}\(formatBytes(link.bytesUp)) \u{2193}\(formatBytes(link.bytesDown)) · tcp \(link.activeTCP) udp \(link.activeUDP)"
                 if link.role == "primary" { text += " · primary" }
                 let attr = NSMutableAttributedString(attributedString: dot(color))
                 attr.append(NSAttributedString(string: text))
@@ -142,6 +143,12 @@ final class StatusController: NSObject, NSMenuDelegate {
                 attr.append(NSAttributedString(string: "\(idle.displayName) — \(StatusSnapshot.IdleLink.hint)"))
                 let item = NSMenuItem()
                 item.attributedTitle = attr
+                item.isEnabled = false
+                menu.addItem(item)
+            }
+
+            if let hint = s.secondLinkHint {
+                let item = NSMenuItem(title: hint, action: nil, keyEquivalent: "")
                 item.isEnabled = false
                 menu.addItem(item)
             }

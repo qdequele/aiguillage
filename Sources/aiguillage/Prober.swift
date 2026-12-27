@@ -39,8 +39,72 @@ final class Prober {
         self.queue = queue
     }
 
+    /// Where `checkTraffic` connects: public addresses that no captive portal has a reason to answer for.
+    static let trafficCheckAddresses = [IPv4(1, 1, 1, 1), IPv4(8, 8, 8, 8)]
+    /// Longer than the page's: connecting and answering take two round trips on a slow phone link.
+    static let trafficCheckTimeout = 3.0
+
+    /// Calls `completion` exactly once on `queue`. With `checkTraffic`, a successful page is
+    /// confirmed by an answer from an ordinary HTTPS server, with its own timeout.
+    func probe(link: LinkInfo, ifIndex: UInt32, checkTraffic: Bool,
+               completion: @escaping (ProbeResult, String) -> Void) {
+        probePage(link: link, ifIndex: ifIndex) { result, detail in
+            guard checkTraffic, case .success = result else {
+                completion(result, detail)
+                return
+            }
+            self.anyAnswersTLS(Prober.trafficCheckAddresses, ifIndex: ifIndex) { ok in
+                if ok {
+                    completion(result, detail)
+                } else {
+                    completion(.failure, "the test page loads but other connections do not")
+                }
+            }
+        }
+    }
+
+    /// Whether at least one address answers the start of a TLS handshake. An open connection is not
+    /// proof: mobile networks accept port 443 on behalf of any address, even one that does not
+    /// exist, and only then try to reach it. Calls back once on `queue`.
+    private func anyAnswersTLS(_ addresses: [IPv4], ifIndex: UInt32, completion: @escaping (Bool) -> Void) {
+        var conns: [BoundTCPConnection] = []
+        var pending = addresses.count
+        var done = false
+        func finish(_ ok: Bool) {
+            guard !done else { return }
+            done = true
+            conns.forEach { $0.close() }
+            conns.removeAll() // each connection holds this closure until it is released
+            completion(ok)
+        }
+        func failed() {
+            pending -= 1
+            if pending == 0 { finish(false) }
+        }
+        for ip in addresses {
+            var conn: BoundTCPConnection?
+            conn = BoundTCPConnection.start(to: ip, port: 443, ifIndex: ifIndex, timeout: Prober.trafficCheckTimeout,
+                                            queue: queue) { error in
+                let c = conn
+                conn = nil
+                guard !done else { return }
+                guard error == nil, let c else { failed(); return }
+                c.send(Data(TLSProbe.clientHello(random: (0..<32).map { _ in UInt8.random(in: 0...255) }))) { err in
+                    guard !done else { return }
+                    guard err == nil else { failed(); return }
+                    c.receive(max: 512) { data, _ in
+                        guard !done else { return }
+                        if let data, TLSProbe.isAnswer([UInt8](data)) { finish(true) } else { failed() }
+                    }
+                }
+            }
+            if let conn { conns.append(conn) }
+        }
+        queue.asyncAfter(deadline: .now() + Prober.trafficCheckTimeout) { finish(false) }
+    }
+
     /// Calls `completion` exactly once on `queue`.
-    func probe(link: LinkInfo, ifIndex: UInt32, completion: @escaping (ProbeResult, String) -> Void) {
+    private func probePage(link: LinkInfo, ifIndex: UInt32, completion: @escaping (ProbeResult, String) -> Void) {
         let deadline = monotonicNow() + Prober.timeout
         var done = false
         var tcp: BoundTCPConnection?

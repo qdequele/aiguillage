@@ -111,4 +111,10 @@ import Testing
         // An unknown service is an error, not a server list.
         #expect(parseDNSServerList("Nope is not a recognized network service.\n** Error: The parameters were not valid.\n") == [])
     }
+
+    @Test func expensiveNetwork() {
+        #expect(parseIsExpensive("<dictionary> {\n  InterfaceType : WiFi\n  IsExpensive : TRUE\n}"))
+        #expect(!parseIsExpensive("<dictionary> {\n  IsExpensive : FALSE\n}"))
+        #expect(!parseIsExpensive(""))
+    }
 }
