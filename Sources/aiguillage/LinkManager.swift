@@ -17,6 +17,12 @@ final class Link {
     var activeUDP = 0
     /// Last few failed connects ("when what"), logged when the link goes down.
     var recentConnectErrors: [String] = []
+    /// The router of this network has been seen resolved to a hardware address. A phone's link
+    /// never resolves its router that way and works regardless, so it must never be "repaired".
+    /// Kept per link object, so it never carries over from one network to the next.
+    var routerSeenResolved = false
+    /// macOS treats this network as metered, as it does a phone's Personal Hotspot.
+    var isExpensive = false
     /// Bumped when this object is retired, so its probe loop stops.
     var retired = false
 
@@ -131,7 +137,7 @@ final class LinkManager {
             Log.warn("\(info.name): if_nametoindex is 0; link unusable until the interface appears")
         }
         scheduleProbe(link, after: 0)
-        noteRouterResolution(link)
+        noteNetworkTraits(link)
         return link
     }
 
@@ -144,7 +150,7 @@ final class LinkManager {
                 self.scheduleProbe(link, after: 1)
                 return
             }
-            self.prober.probe(link: link.info, ifIndex: idx) { result, detail in
+            self.prober.probe(link: link.info, ifIndex: idx, checkTraffic: link.health.needsTrafficCheck) { result, detail in
                 guard !link.retired else { return }
                 self.apply(result, detail: detail, to: link)
                 let interval = Scheduling.probeInterval(state: link.state, isSecondary: link.role == .secondary,
@@ -171,23 +177,23 @@ final class LinkManager {
     /// (engine queue only). The wait doubles while repairs do not bring the link back.
     private var nextRepairCheck: [String: Date] = [:]
     private var repairWait: [String: Double] = [:]
-    /// Links whose router has been seen resolved to a hardware address. A phone's USB link never
-    /// resolves its router that way and works regardless, so it must never be "repaired".
-    private var routerSeenResolved: Set<String> = []
 
     private static func routerResolved(_ router: String) -> Bool {
         let arp = (try? run("/usr/sbin/arp", ["-n", router], allowFailure: true)) ?? ""
         return arp.contains(" at ") && !arp.contains("incomplete")
     }
 
-    /// Notes, a few seconds after a link appears, whether its router resolves like an Ethernet one.
-    private func noteRouterResolution(_ link: Link) {
+    /// Notes, a few seconds after a link appears, whether its router resolves like an Ethernet one
+    /// and whether the network is metered.
+    private func noteNetworkTraits(_ link: Link) {
         let (name, router) = (link.name, link.info.router.description)
         DispatchQueue.global().asyncAfter(deadline: .now() + 3) { [weak self] in
             let resolved = LinkManager.routerResolved(router)
+            let expensive = LinkDiscovery.isExpensive(name)
             self?.queue.async {
-                guard let self, !link.retired else { return }
-                if resolved { self.routerSeenResolved.insert(name) } else { self.routerSeenResolved.remove(name) }
+                guard !link.retired else { return }
+                link.routerSeenResolved = resolved
+                link.isExpensive = expensive
             }
         }
     }
@@ -197,7 +203,7 @@ final class LinkManager {
     /// router entry: nothing bound to the link can open a connection and the router is not
     /// resolved again until those routes are reinstalled. Detect that state and reinstall them.
     private func repairIfRouterLost(_ link: Link) {
-        guard link.ifIndex != 0, routerSeenResolved.contains(link.name), let repair = repairRoutes else { return }
+        guard link.ifIndex != 0, link.routerSeenResolved, let repair = repairRoutes else { return }
         let now = Date()
         if let next = nextRepairCheck[link.name], now < next { return }
         let wait = repairWait[link.name] ?? 2

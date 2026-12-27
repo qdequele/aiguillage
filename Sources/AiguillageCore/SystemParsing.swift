@@ -125,3 +125,11 @@ public func defaultRouteHolders(_ routes: [RouteEntry], excluding: String? = nil
     }
     return holders
 }
+
+/// The `IsExpensive : TRUE` line of `ipconfig getsummary <interface>`.
+public func parseIsExpensive(_ text: String) -> Bool {
+    text.split(separator: "\n").contains { line in
+        let parts = line.split(separator: ":").map { $0.trimmingCharacters(in: " \t\r") }
+        return parts == ["IsExpensive", "TRUE"]
+    }
+}

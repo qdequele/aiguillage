@@ -137,6 +137,7 @@ func runStatus(json: Bool) -> Int32 {
     for l in s.idleLinks ?? [] {
         print("  \("idle".padding(toLength: 9, withPad: " ", startingAt: 0)) \(l.name.padding(toLength: 6, withPad: " ", startingAt: 0)) \(l.displayName): \(StatusSnapshot.IdleLink.hint)")
     }
+    if let hint = s.secondLinkHint { print("  \(hint)") }
     print("  flows: tcp \(s.tcpFlows), udp \(s.udpFlows), nat \(s.natEntries), dns queries \(s.dnsQueries), rule-learned addresses \(s.learnedRuleAddresses)")
     print("rules:")
     for r in s.rules { print("  \(r.pattern) = \(r.policy)  [\(r.source)]") }

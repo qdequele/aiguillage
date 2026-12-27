@@ -16,10 +16,12 @@ public struct StatusSnapshot: Codable, Sendable {
         public var bytesDown: UInt64
         public var activeTCP: Int
         public var activeUDP: Int
+        /// The Wi-Fi network is a phone's hotspot. Optional: an older daemon does not send it.
+        public var viaHotspot: Bool?
 
         public init(role: String, name: String, displayName: String, address: String, router: String,
                     resolvers: [String], state: String, rttMs: Int?, bytesUp: UInt64, bytesDown: UInt64,
-                    activeTCP: Int, activeUDP: Int) {
+                    activeTCP: Int, activeUDP: Int, viaHotspot: Bool? = nil) {
             self.role = role
             self.name = name
             self.displayName = displayName
@@ -32,6 +34,7 @@ public struct StatusSnapshot: Codable, Sendable {
             self.bytesDown = bytesDown
             self.activeTCP = activeTCP
             self.activeUDP = activeUDP
+            self.viaHotspot = viaHotspot
         }
     }
 
@@ -149,4 +152,16 @@ public struct ControlResponse: Codable, Sendable {
 
 public enum StatusSocketPath {
     public static let path = "/var/run/aiguillage.sock"
+}
+
+extension StatusSnapshot {
+    /// What to do to get a second link, when Wi-Fi is the only one. The Mac joins one Wi-Fi network
+    /// at a time, so a phone's hotspot and the train's Wi-Fi can only be used together over USB.
+    public var secondLinkHint: String? {
+        guard links.count == 1, let only = links.first, let viaHotspot = only.viaHotspot,
+              (idleLinks ?? []).isEmpty else { return nil }
+        return viaHotspot
+            ? "For two links: plug the phone in by USB, then join the other Wi-Fi"
+            : "For two links: plug in the iPhone by USB"
+    }
 }

@@ -13,6 +13,20 @@ import Testing
                        rules: [], flows: [])
     }
 
+    @Test func secondLinkHintOnlyWhenWiFiIsAlone() {
+        var s = snapshot([("primary", "up")])
+        #expect(s.secondLinkHint == nil) // not Wi-Fi, or an older daemon
+        s.links[0].viaHotspot = false
+        #expect(s.secondLinkHint == "For two links: plug in the iPhone by USB")
+        s.links[0].viaHotspot = true
+        #expect(s.secondLinkHint?.contains("join the other Wi-Fi") == true)
+        s.idleLinks = [.init(name: "en7", displayName: "iPhone USB")] // has its own line
+        #expect(s.secondLinkHint == nil)
+        var two = snapshot([("primary", "up"), ("secondary", "up")])
+        two.links[0].viaHotspot = false
+        #expect(two.secondLinkHint == nil)
+    }
+
     @Test func noDaemonIsStopped() {
         #expect(MenuBarState(snapshot: nil) == MenuBarState(overall: .stopped, primaryLive: false, secondaryLive: false))
     }

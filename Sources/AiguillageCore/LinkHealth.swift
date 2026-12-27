@@ -23,6 +23,9 @@ public struct LinkHealthConfig: Sendable {
     /// Distinct destinations whose relay connects failed, with no success in between (see
     /// `recordConnect`), before an `up` link is marked down.
     public var connectFailuresToDown = 3
+    /// Distinct destinations that must connect, with no failure in between, to trust the plain
+    /// probe again after connect failures took the link down.
+    public var connectSuccessesToTrust = 3
     /// Weight of a new RTT sample in the EWMA.
     public var rttAlpha = 0.25
 
@@ -38,6 +41,12 @@ public struct LinkHealth: Sendable {
     public private(set) var consecutiveFailures = 0
     /// Destinations whose connects failed since the last successful connect.
     private var failedDestinations: Set<IPv4> = []
+    /// Destinations that connected since the last failed connect, while `needsTrafficCheck`.
+    private var workingDestinations: Set<IPv4> = []
+    /// Real connections failed although the probe succeeded: some networks (train Wi-Fi) answer
+    /// the captive-portal page themselves and block everything else. Until the link is up again,
+    /// a probe only counts as a success if an ordinary connection gets through as well.
+    public private(set) var needsTrafficCheck = false
     /// Number of distinct destinations that failed since the last successful connect.
     public var consecutiveConnectFailures: Int { failedDestinations.count }
 
@@ -64,6 +73,8 @@ public struct LinkHealth: Sendable {
             if state == .unknown || (state != .up && consecutiveSuccesses >= config.successesToBecomeUp) {
                 state = .up
                 failedDestinations.removeAll()
+                workingDestinations.removeAll()
+                needsTrafficCheck = false
             }
         case .captive, .failure:
             consecutiveFailures += 1
@@ -78,17 +89,29 @@ public struct LinkHealth: Sendable {
 
     /// Feeds the outcome of a relay connection attempt on this link.
     /// Failures to several distinct destinations while the probe still says `up` mark the link down
-    /// early (the probe then needs `successesToBecomeUp` successes to bring it back). Repeated
+    /// early; the probe then needs `successesToBecomeUp` successes, each confirmed by a real
+    /// connection (`needsTrafficCheck`), to bring it back. Repeated
     /// failures to one destination count once: a single dead host says nothing about the link.
     @discardableResult
     public mutating func recordConnect(success: Bool, destination: IPv4) -> LinkState? {
         if success {
             failedDestinations.removeAll()
+            // The check uses fixed public addresses, which a network may block while the rest
+            // works: enough real connections are proof too. One is not (a portal lets a few through).
+            if needsTrafficCheck {
+                workingDestinations.insert(destination)
+                if workingDestinations.count >= config.connectSuccessesToTrust {
+                    needsTrafficCheck = false
+                    workingDestinations.removeAll()
+                }
+            }
             return nil
         }
+        workingDestinations.removeAll()
         failedDestinations.insert(destination)
         if state == .up && failedDestinations.count >= config.connectFailuresToDown {
             state = .down
+            needsTrafficCheck = true
             consecutiveSuccesses = 0
             failedDestinations.removeAll()
             return .down

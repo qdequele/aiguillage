@@ -29,7 +29,7 @@ func runDoctor() -> Int32 {
         let sem = DispatchSemaphore(value: 0)
         var line = ""
         queue.async {
-            prober.probe(link: link, ifIndex: idx) { result, detail in
+            prober.probe(link: link, ifIndex: idx, checkTraffic: true) { result, detail in
                 switch result {
                 case .success(let rtt): line = "up (rtt \(formatRTT(rtt)))"
                 case .captive: line = "captive (\(detail))"
@@ -39,7 +39,7 @@ func runDoctor() -> Int32 {
             }
         }
         _ = sem.wait(timeout: .now() + 5)
-        print("    probe http://\(Prober.host)/hotspot-detect.html bound to \(link.name) (IP_BOUND_IF): \(line.isEmpty ? "no result" : line)")
+        print("    probe http://\(Prober.host)/hotspot-detect.html, then an HTTPS server, bound to \(link.name) (IP_BOUND_IF): \(line.isEmpty ? "no result" : line)")
     }
 
     print("\ntunnels:")

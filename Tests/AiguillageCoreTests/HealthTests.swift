@@ -83,6 +83,44 @@ import Testing
         #expect(h.record(.success(rtt: 0.05)) == .up)
     }
 
+    /// A link whose probe succeeds but whose real connections failed.
+    private func distrusted() -> LinkHealth {
+        var h = LinkHealth()
+        h.record(.success(rtt: 0.004))
+        for i in 1...3 { h.recordConnect(success: false, destination: IPv4(203, 0, 113, UInt8(i))) }
+        return h
+    }
+
+    @Test func connectFailuresRequireATrafficCheckUntilUp() {
+        var fresh = LinkHealth()
+        fresh.record(.success(rtt: 0.05))
+        fresh.record(.failure)
+        fresh.record(.failure)
+        #expect(!fresh.needsTrafficCheck) // the probe itself saw the fault
+
+        var h = distrusted()
+        #expect(h.state == .down && h.needsTrafficCheck)
+        // The train: the page loads, the traffic check does not, so the prober reports failures.
+        for _ in 0..<10 { #expect(h.record(.failure) == nil) }
+        #expect(h.needsTrafficCheck)
+        for _ in 0..<3 { h.record(.success(rtt: 0.05)) } // confirmed probes
+        #expect(h.isUp && !h.needsTrafficCheck)
+    }
+
+    @Test func enoughRealConnectionsReplaceTheTrafficCheck() {
+        var h = distrusted()
+        let ok = (1...3).map { IPv4(198, 51, 100, UInt8($0)) }
+        for _ in 0..<5 { h.recordConnect(success: true, destination: ok[0]) } // one allowed host
+        h.recordConnect(success: true, destination: ok[1])
+        #expect(h.needsTrafficCheck)
+        h.recordConnect(success: false, destination: IPv4(203, 0, 113, 9)) // starts over
+        h.recordConnect(success: true, destination: ok[2])
+        #expect(h.needsTrafficCheck)
+        h.recordConnect(success: true, destination: ok[0])
+        h.recordConnect(success: true, destination: ok[1])
+        #expect(!h.needsTrafficCheck)
+    }
+
     @Test func oneDeadDestinationDoesNotMarkDown() {
         let dead = IPv4(203, 0, 113, 7)
         var h = LinkHealth()
@@ -95,6 +133,23 @@ import Testing
         // Two dead hosts are still not enough; a third distinct one is.
         #expect(h.recordConnect(success: false, destination: IPv4(203, 0, 113, 8)) == nil)
         #expect(h.recordConnect(success: false, destination: IPv4(203, 0, 113, 9)) == .down)
+    }
+}
+
+@Suite struct TLSProbeTests {
+    @Test func clientHelloLengthsAreConsistent() {
+        let h = TLSProbe.clientHello(random: [UInt8](repeating: 7, count: 32))
+        #expect(Array(h[0..<3]) == [0x16, 0x03, 0x01])
+        #expect(Int(h[3]) << 8 | Int(h[4]) == h.count - 5)
+        #expect(h[5] == 0x01)
+        #expect(Int(h[6]) << 16 | Int(h[7]) << 8 | Int(h[8]) == h.count - 9)
+    }
+
+    @Test func onlyTLSRecordsAreAnswers() {
+        #expect(TLSProbe.isAnswer([0x16, 0x03, 0x03, 0x00]))
+        #expect(TLSProbe.isAnswer([0x15, 0x03, 0x01, 0x00]))
+        #expect(!TLSProbe.isAnswer([]))                       // closed at once
+        #expect(!TLSProbe.isAnswer(Array("HTTP/1.1".utf8)))   // a portal
     }
 }
 
